@@ -74,6 +74,22 @@ The existing product includes private counselling, employer-sponsored workflows,
 
 **Required:** Preserve the distinction between a SaaS tenant, an employer organisation within a tenant, and a private client. Employer-facing reporting must remain aggregate/authorised and must not expose private counselling notes, intake details or clinical information. Keep CRM administrative notes distinct from clinical records.
 
+
+### Additional P0 — Background jobs are currently global
+The reminder dispatcher scans confirmed bookings across the bookings collection. The notification outbox and admin-alert delivery also resolve staff, bookings, clients and intake submissions by IDs without an explicit SaaS tenant context. This is expected in a single-tenant deployment but would allow cross-tenant processing or notification routing if multiple institutions were added without redesign.
+
+**Required:** Every queued job must carry an immutable `tenant_id`; dispatch must validate tenant ownership of the referenced booking/client/staff member before sending or mutating state. Provider credentials, sender identities and timezone must be resolved from that tenant's integration/settings record. Scheduled workers must process tenants safely and independently.
+
+### Additional P0 — CRM identity matching is global
+The inspected CRM service finds existing clients by ID, email or phone across the entire CRM collection and generates client numbers from one global counter. Two unrelated institutions may legitimately have clients with the same email/phone, and the current matching flow could return or update another institution's record.
+
+**Required:** All identity matching and client-number generation must be tenant-scoped. Existing Foundations records must be migrated into the Foundations tenant before enabling a second tenant. Define explicit rules for a person who independently uses two institutions; do not merge identities across tenants by default.
+
+### Additional P1 — HR organisation scope is not the SaaS tenant scope
+The HR portal has an aggregate-only response guard and binds HR accounts to an employer `organisation_id`. This is a valuable privacy control and should be retained. It is a different boundary from the institution that subscribes to the SaaS.
+
+**Required:** Preserve employer organisation scoping and aggregate-only response validation, while also requiring the parent SaaS `tenant_id` for every HR account, organisation, report and export. An employer organisation ID must never be treated as proof of tenant membership.
+
 ## 4. Proposed target model
 
 Use three distinct concepts:
