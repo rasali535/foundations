@@ -498,6 +498,30 @@ class NotificationService:
         lines.append("Please contact FCA at least 6 hours before the appointment if you need to reschedule or cancel.")
         return "\n".join(lines)
 
+    @staticmethod
+    async def resolve_notification_recipient(
+        db: AsyncIOMotorDatabase,
+        client: CRMClient,
+        bookings: Optional[List[Booking]] = None,
+    ) -> Tuple[CRMClient, Optional[str]]:
+        """Resolve the responsible contact for booking notifications.
+
+        For a minor patient, operational booking notifications always route to the
+        responsible guardian rather than the child's (typically empty) contact fields.
+        Returns (recipient_client, minor_patient_first_name_or_none).
+        """
+        if not getattr(client, "is_minor", False):
+            return client, None
+        guardian_id = None
+        if bookings:
+            guardian_id = getattr(bookings[0], "guardian_client_id", None)
+        guardian_id = guardian_id or getattr(client, "primary_guardian_id", None)
+        if guardian_id:
+            guardian_doc = await db.crm_clients.find_one({"id": str(guardian_id)}, {"_id": 0})
+            if guardian_doc:
+                return CRMClient(**guardian_doc), (client.first_name or "your child")
+        return client, (client.first_name or "your child")
+
     # ==================== Email Dispatch ====================
     @staticmethod
     async def send_booking_email(
@@ -507,13 +531,18 @@ class NotificationService:
         booking_batch_id: Optional[str] = None
     ) -> NotificationLog:
         primary_booking_id = bookings[0].id if bookings else None
-        recipient = getattr(client, "email", None)
+        contact_client, minor_patient_name = await NotificationService.resolve_notification_recipient(
+            db, client, bookings=bookings
+        )
+        recipient = getattr(contact_client, "email", None)
         subject = "Booking confirmation"
         html_body = ""
         if bookings:
             subject, html_body = NotificationService.build_booking_email_content(
-                client, bookings, is_batch=bool(booking_batch_id or len(bookings) > 1)
+                contact_client, bookings, is_batch=bool(booking_batch_id or len(bookings) > 1)
             )
+            if minor_patient_name:
+                subject = f"{subject} (for {minor_patient_name})"
 
         log_entry = NotificationLog(
             client_id=client.id,
@@ -566,7 +595,10 @@ class NotificationService:
         booking_batch_id: Optional[str] = None
     ) -> NotificationLog:
         primary_booking_id = bookings[0].id if bookings else None
-        raw_recipient = getattr(client, "phone", None)
+        contact_client, minor_patient_name = await NotificationService.resolve_notification_recipient(
+            db, client, bookings=bookings
+        )
+        raw_recipient = getattr(contact_client, "phone", None)
         recipient = whatsapp_recipient(raw_recipient)
 
         log_entry = NotificationLog(
@@ -612,8 +644,11 @@ class NotificationService:
                 if first_b.session_mode == "virtual"
                 else "booking_confirmation"
             )
+            display_name = contact_client.first_name or "Client"
+            if minor_patient_name:
+                display_name = f"{display_name} (for {minor_patient_name})"
             variables = {
-                "client_name": client.first_name or "Client",
+                "client_name": display_name,
                 "appointment_date": date_str,
                 "appointment_time": time_str,
             }

@@ -121,9 +121,16 @@ class NotificationOutbox:
                 client = await db.crm_clients.find_one({'id': booking['client_id']}, {'_id': 0})
                 if not client:
                     return 'failed', None, 'Client record unavailable'
+                contact_doc = client
+                if client.get('is_minor'):
+                    g_id = booking.get('guardian_client_id') or client.get('primary_guardian_id')
+                    if g_id:
+                        g_doc = await db.crm_clients.find_one({'id': str(g_id)}, {'_id': 0})
+                        if g_doc:
+                            contact_doc = g_doc
                 local = utc_datetime(booking['starts_at']).astimezone(ZoneInfo('Africa/Gaborone'))
-                result = await MetaWhatsAppTemplateService.send(db, phone=client.get('phone'),
-                    event='reschedule_request', variables={'client_name': client.get('first_name') or 'Client',
+                result = await MetaWhatsAppTemplateService.send(db, phone=contact_doc.get('phone'),
+                    event='reschedule_request', variables={'client_name': contact_doc.get('first_name') or 'Client',
                     'appointment_date': local.strftime('%a %d %b %Y'), 'appointment_time': local.strftime('%H:%M CAT'),
                     'reschedule_request_id': p['request_id']}, client_id=client['id'], booking_id=booking['id'])
             elif job['kind'] == 'client_booking':
@@ -156,9 +163,19 @@ class NotificationOutbox:
                 client = await db.crm_clients.find_one({'id': booking['client_id']}, {'_id': 0})
                 if not client:
                     return 'failed', None, 'Client record unavailable'
+                contact_doc = client
+                if client.get('is_minor'):
+                    g_id = booking.get('guardian_client_id') or client.get('primary_guardian_id')
+                    if g_id:
+                        g_doc = await db.crm_clients.find_one({'id': str(g_id)}, {'_id': 0})
+                        if g_doc:
+                            contact_doc = g_doc
                 from services.whatsapp_reminder_dispatcher import reminder_variables
-                result = await MetaWhatsAppTemplateService.send(db, phone=client.get('phone'),
-                    event=p['event'], variables=reminder_variables(booking, client, p['event']),
+                rem_vars = reminder_variables(booking, contact_doc, p['event'])
+                if client.get('is_minor') and contact_doc.get('id') != client.get('id'):
+                    rem_vars['client_name'] = f"{contact_doc.get('first_name') or 'Client'} (for {client.get('first_name') or 'your child'})"
+                result = await MetaWhatsAppTemplateService.send(db, phone=contact_doc.get('phone'),
+                    event=p['event'], variables=rem_vars,
                     client_id=booking['client_id'], booking_id=booking['id'], booking_batch_id=booking.get('booking_batch_id'))
         return result.status, result.provider_reference, result.error_message
 

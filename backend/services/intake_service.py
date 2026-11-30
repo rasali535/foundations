@@ -25,7 +25,14 @@ class IntakeService:
         from services.phone_validation import international_phone
         from services.notification_outbox import NotificationOutbox
         payload = dict(payload)
-        payload["phone"] = international_phone(payload.get("phone"))
+        is_minor_intake = bool(payload.get("is_minor_intake", False))
+        if is_minor_intake:
+            if payload.get("guardian_phone"):
+                payload["guardian_phone"] = international_phone(payload.get("guardian_phone"))
+            if payload.get("phone"):
+                payload["phone"] = international_phone(payload.get("phone"))
+        else:
+            payload["phone"] = international_phone(payload.get("phone"))
         # Safety / Triage assessment
         safety = payload.get("safety_screen", {})
         if isinstance(safety, dict):
@@ -35,12 +42,24 @@ class IntakeService:
                 safety.get("unsafe_environment") == "Yes" or
                 safety.get("abuse_experienced") == "Yes"
             )
+            safeguarding_restricted = (
+                is_minor_intake and (
+                    safety.get("unsafe_environment") == "Yes" or
+                    safety.get("abuse_experienced") == "Yes"
+                )
+            )
         else:
             is_high_risk = (
                 payload.get("self_harm") == "Yes" or
                 payload.get("harm_others") == "Yes" or
                 payload.get("unsafe") == "Yes" or
                 payload.get("abuse") == "Yes"
+            )
+            safeguarding_restricted = (
+                is_minor_intake and (
+                    payload.get("unsafe") == "Yes" or
+                    payload.get("abuse") == "Yes"
+                )
             )
 
         triage_level = "HIGH_PRIORITY_ESCALATION" if is_high_risk else "ROUTINE_COUNSELLING"
@@ -61,49 +80,145 @@ class IntakeService:
         source_type = "corporate" if organisation else "private"
 
         organisation_contact = None
-        if organisation:
-            email_normalized = CorporateEntitlementService.normalize_email(payload.get("email"))
-            if not email_normalized:
-                raise ValueError(
-                    "A registered work email is required for organisation/EAP intake."
-                )
+        guardian_client = None
+        pending_child_intake_token: Optional[str] = None
 
-            organisation_contact = await db.organisation_contacts.find_one(
+        if is_minor_intake:
+            guardian_email = payload.get("guardian_email")
+            guardian_phone = payload.get("guardian_phone")
+            guardian_full_name = payload.get("guardian_full_name")
+            if not guardian_full_name or not guardian_email or not guardian_phone:
+                raise ValueError("Guardian full name, email, and phone are required for a child/dependant intake.")
+
+            if organisation:
+                eligible, reason, organisation_contact = await CorporateEntitlementService.validate_dependant_eligibility(
+                    db,
+                    organisation=organisation,
+                    guardian_email=guardian_email,
+                    child_dob=payload.get("dob") or payload.get("date_of_birth"),
+                )
+                if not eligible:
+                    raise ValueError(reason or "Dependant is not eligible for corporate-sponsored counselling.")
+
+            # Register or reuse guardian WITHOUT creating a therapy patient intake for the guardian
+            guardian_client, _ = await CRMService.register_guardian_only(
+                db,
                 {
-                    "organisation_id": organisation.get("id"),
-                    "email_normalized": email_normalized,
-                    "active": True,
+                    "full_name": guardian_full_name,
+                    "email": guardian_email,
+                    "phone": guardian_phone,
+                    "organisation_id": organisation.get("id") if organisation else None,
+                    "organisation_name": organisation.get("name") if organisation else None,
+                    "organisation_contact_id": organisation_contact.get("id") if organisation_contact else None,
                 },
-                {"_id": 0},
+                actor_id="website_intake",
+                actor_name="Website Intake",
             )
-            if not organisation_contact:
-                raise ValueError(
-                    "The email address entered does not match the active employee roster for this organisation. "
-                    "Please use your registered work email or contact your organisation administrator."
+
+            # Register or resolve independent child patient profile.
+            # Security rule: linking to an existing child record (dependent_client_id or
+            # child_intake_token) ALWAYS requires a valid, unexpired, single-use token
+            # bound to both this guardian and the child. A child ID alone is never accepted.
+            from services.child_intake_token_service import ChildIntakeTokenService
+
+            dependent_client_id = str(payload.get("dependent_client_id") or "").strip() or None
+            child_intake_token = str(payload.get("child_intake_token") or "").strip() or None
+            if dependent_client_id or child_intake_token:
+                # Validate without consuming yet so downstream validation/DB failures
+                # never burn a guardian's single-use token.
+                token_doc = await ChildIntakeTokenService.verify(
+                    db,
+                    raw_token=child_intake_token,
+                    guardian_client_id=guardian_client.id,
+                    expected_dependent_client_id=dependent_client_id,
+                    expected_organisation_id=organisation.get("id") if organisation else None,
                 )
+                resolved_child_id = token_doc["dependent_client_id"]
+                existing_child = await CRMService.get_client_by_id(db, resolved_child_id)
+                if not existing_child or not existing_child.is_minor or existing_child.primary_guardian_id != guardian_client.id:
+                    raise ValueError("Selected child record does not match this guardian.")
+                crm_client, is_new = existing_child, False
+                pending_child_intake_token = child_intake_token
+            else:
+                minor_data = {
+                    "full_name": payload.get("full_name") or payload.get("name"),
+                    "first_name": payload.get("first_name"),
+                    "last_name": payload.get("last_name"),
+                    "email": payload.get("email"),
+                    "phone": payload.get("phone"),
+                    "dob": payload.get("dob") or payload.get("date_of_birth"),
+                    "gender": payload.get("gender"),
+                    "location": payload.get("location"),
+                    "preferred_contact_method": payload.get("preferred_contact_method") or payload.get("contact_method") or "WhatsApp",
+                    "emergency_contact_name": payload.get("emergency_contact_name") or payload.get("emergency_name"),
+                    "emergency_contact_relationship": payload.get("emergency_contact_relationship") or payload.get("emergency_relationship"),
+                    "emergency_contact_phone": payload.get("emergency_contact_phone") or payload.get("emergency_phone"),
+                    "guardian_relationship": payload.get("guardian_relationship") or "parent",
+                    "guardian_consent_status": "granted" if payload.get("consent_acknowledged") else "pending",
+                    "guardian_consent_signature": payload.get("typed_signature"),
+                    "organisation_id": organisation.get("id") if organisation else None,
+                    "organisation_name": organisation.get("name") if organisation else None,
+                    "organisation_contact_id": organisation_contact.get("id") if organisation_contact else None,
+                    "tags": [f"corporate:{organisation.get('code')}", "minor"] if organisation else ["private", "minor"],
+                }
+                crm_client, is_new = await CRMService.register_minor_dependent(
+                    db,
+                    guardian_id=guardian_client.id,
+                    minor_data=minor_data,
+                    actor_id="website_intake",
+                    actor_name="Website Intake",
+                )
+        else:
+            if organisation:
+                email_normalized = CorporateEntitlementService.normalize_email(payload.get("email"))
+                if not email_normalized:
+                    raise ValueError(
+                        "A registered work email is required for organisation/EAP intake."
+                    )
 
-        # Client profile fields extraction
-        client_data = {
-            "full_name": payload.get("full_name") or payload.get("name"),
-            "first_name": payload.get("first_name"),
-            "last_name": payload.get("last_name"),
-            "email": payload.get("email"),
-            "phone": payload.get("phone"),
-            "dob": payload.get("dob") or payload.get("date_of_birth"),
-            "gender": payload.get("gender"),
-            "location": payload.get("location"),
-            "preferred_contact_method": payload.get("preferred_contact_method") or payload.get("contact_method") or "Phone call",
-            "emergency_contact_name": payload.get("emergency_contact_name") or payload.get("emergency_name"),
-            "emergency_contact_relationship": payload.get("emergency_contact_relationship") or payload.get("emergency_relationship"),
-            "emergency_contact_phone": payload.get("emergency_contact_phone") or payload.get("emergency_phone"),
-            "organisation_id": organisation.get("id") if organisation else None,
-            "organisation_name": organisation.get("name") if organisation else None,
-            "organisation_contact_id": organisation_contact.get("id") if organisation_contact else None,
-            "tags": [f"corporate:{organisation.get('code')}"] if organisation else ["private"]
-        }
+                organisation_contact = await db.organisation_contacts.find_one(
+                    {
+                        "organisation_id": organisation.get("id"),
+                        "email_normalized": email_normalized,
+                        "active": True,
+                    },
+                    {"_id": 0},
+                )
+                if not organisation_contact:
+                    raise ValueError(
+                        "The email address entered does not match the active employee roster for this organisation. "
+                        "Please use your registered work email or contact your organisation administrator."
+                    )
 
-        # Find or create CRM client
-        crm_client, is_new = await CRMService.find_or_create_client(db, client_data)
+            # Client profile fields extraction
+            client_data = {
+                "full_name": payload.get("full_name") or payload.get("name"),
+                "first_name": payload.get("first_name"),
+                "last_name": payload.get("last_name"),
+                "email": payload.get("email"),
+                "phone": payload.get("phone"),
+                "dob": payload.get("dob") or payload.get("date_of_birth"),
+                "gender": payload.get("gender"),
+                "location": payload.get("location"),
+                "preferred_contact_method": payload.get("preferred_contact_method") or payload.get("contact_method") or "Phone call",
+                "emergency_contact_name": payload.get("emergency_contact_name") or payload.get("emergency_name"),
+                "emergency_contact_relationship": payload.get("emergency_contact_relationship") or payload.get("emergency_relationship"),
+                "emergency_contact_phone": payload.get("emergency_contact_phone") or payload.get("emergency_phone"),
+                "organisation_id": organisation.get("id") if organisation else None,
+                "organisation_name": organisation.get("name") if organisation else None,
+                "organisation_contact_id": organisation_contact.get("id") if organisation_contact else None,
+                "tags": [f"corporate:{organisation.get('code')}"] if organisation else ["private"]
+            }
+
+            # Find or create CRM client
+            crm_client, is_new = await CRMService.find_or_create_client(db, client_data)
+            # If a guardian_only adult later submits their own adult clinical intake, upgrade to patient_and_guardian
+            if crm_client.record_role == "guardian_only":
+                await db.crm_clients.update_one(
+                    {"id": crm_client.id},
+                    {"$set": {"record_role": "patient_and_guardian", "updated_at": now_iso()}},
+                )
+                crm_client.record_role = "patient_and_guardian"
 
         # Existing private clients may later arrive through a corporate/EAP link.
         # Attach an organisation only when no organisation is already assigned.
@@ -148,12 +263,25 @@ class IntakeService:
             organisation_id=organisation.get("id") if organisation else None,
             organisation_name=organisation.get("name") if organisation else None,
             organisation_code=organisation.get("code") if organisation else None,
+            submitted_by_client_id=guardian_client.id if guardian_client else None,
+            submitted_as_role="guardian" if guardian_client else "self",
+            guardian_consent_signature=payload.get("typed_signature") if guardian_client else None,
+            safeguarding_restricted=safeguarding_restricted,
             version="1.1",
             submitted_at=now_iso(),
             created_at=now_iso()
         )
 
-        await db.crm_intake_submissions.insert_one(intake_record.model_dump())
+        if pending_child_intake_token:
+            from services.child_intake_token_service import ChildIntakeTokenService
+            await ChildIntakeTokenService.consume(db, pending_child_intake_token)
+            try:
+                await db.crm_intake_submissions.insert_one(intake_record.model_dump())
+            except Exception:
+                await ChildIntakeTokenService.release(db, pending_child_intake_token)
+                raise
+        else:
+            await db.crm_intake_submissions.insert_one(intake_record.model_dump())
 
         await NotificationOutbox.admin_alert(
             db, "admin_intake_received", intake_record.id, crm_client.id,
@@ -195,18 +323,19 @@ class IntakeService:
 
         # Intake acknowledgement is operational only; clinical/triage details are
         # deliberately never placed in WhatsApp template variables.
+        ack_target = guardian_client if (is_minor_intake and guardian_client) else crm_client
         try:
-            if getattr(crm_client, "phone", None) and MetaWhatsAppTemplateService.configured():
+            if getattr(ack_target, "phone", None) and MetaWhatsAppTemplateService.configured():
                 acknowledgement = await MetaWhatsAppTemplateService.send(
                     db,
-                    phone=crm_client.phone,
+                    phone=ack_target.phone,
                     event="intake_received",
-                    variables={"client_name": crm_client.first_name or "Client"},
+                    variables={"client_name": ack_target.first_name or "Client"},
                     client_id=crm_client.id,
                 )
                 from services.notification_outbox import retryable
                 if acknowledgement.status == "failed" and retryable(acknowledgement.error_message):
-                    await NotificationOutbox.enqueue(db, f"intake-client:{intake_record.id}", "client_intake", {"client_id": crm_client.id, "notification_id": acknowledgement.id})
+                    await NotificationOutbox.enqueue(db, f"intake-client:{intake_record.id}", "client_intake", {"client_id": ack_target.id, "notification_id": acknowledgement.id})
         except Exception as exc:
             # Intake persistence must never fail because a notification provider is unavailable.
             __import__("logging").warning(
@@ -223,6 +352,8 @@ class IntakeService:
                 "client_number": crm_client.client_number,
                 "triage_level": triage_level,
                 "is_new_client": is_new,
+                "is_minor": bool(crm_client.is_minor),
+                "submitted_by_client_id": guardian_client.id if guardian_client else None,
                 "source": source,
                 "source_type": source_type,
                 "organisation_id": organisation.get("id") if organisation else None,
@@ -235,6 +366,9 @@ class IntakeService:
             "intake_id": intake_record.id,
             "client_id": crm_client.id,
             "client_number": crm_client.client_number,
+            "is_minor": bool(crm_client.is_minor),
+            "guardian_client_id": guardian_client.id if guardian_client else None,
+            "payer_type": "organisation" if organisation else "private_client",
             "is_new_client": is_new,
             "triage_level": triage_level,
             "source_type": source_type,

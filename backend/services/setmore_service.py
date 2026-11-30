@@ -524,7 +524,21 @@ class SetmoreService:
         if explicit:
             return str(explicit)
 
-        rows = await cls.customers(first_name, email=email or None)
+        is_minor = bool(client_value("is_minor") or (client_doc or {}).get("is_minor", False))
+
+        # Never attempt first-name-only lookup or matching when a client (such as a
+        # contactless minor) has neither email nor phone. Fail safely and log the reason.
+        if not email and not phone:
+            logging.warning(
+                "SETMORE_CUSTOMER_RESOLUTION_BLOCKED client_id=%s is_minor=%s reason=missing_contact_identifiers",
+                client_id,
+                is_minor,
+            )
+            raise SetmoreError(
+                "Cannot reliably match Setmore customer without email, phone, or explicit setmore_customer_key."
+            )
+
+        rows = await cls.customers(first_name, email=email or None, phone=phone or None)
         email_matches = [
             row for row in rows
             if email and str(row.get("email_id") or "").strip().lower() == email.lower()
@@ -534,12 +548,20 @@ class SetmoreService:
             if phone and str(row.get("cell_phone") or "").strip() == phone
         ]
         matches = email_matches or phone_matches
-        if not matches and len(rows) == 1:
-            matches = rows
 
         customer_key = None
         if len(matches) == 1:
             customer_key = cls._key(matches[0])
+        elif len(matches) > 1:
+            logging.warning(
+                "SETMORE_CUSTOMER_RESOLUTION_BLOCKED client_id=%s is_minor=%s reason=ambiguous_contact_match matches=%s",
+                client_id,
+                is_minor,
+                len(matches),
+            )
+            raise SetmoreError(
+                "Ambiguous Setmore customer match: multiple Setmore customers matched contact details."
+            )
 
         if not customer_key:
             body: Dict[str, Any] = {
@@ -588,13 +610,47 @@ class SetmoreService:
         therapist_id = str(value(booking, "therapist_id"))
         session_type = str(value(booking, "session_type"))
         session_mode = str(value(booking, "session_mode"))
-        funding_scope = "organisation" if (
-            (client.get("organisation_id") if isinstance(client, dict) else getattr(client, "organisation_id", None))
-        ) else "private"
+        booking_org_id = value(booking, "organisation_id")
+        client_org_id = client.get("organisation_id") if isinstance(client, dict) else getattr(client, "organisation_id", None)
+        funding_scope = "organisation" if (booking_org_id or client_org_id) else "private"
+
+        # For minor appointments, Setmore must ALWAYS use the guardian's Setmore customer
+        # record — never a separate contactless child customer and never the employer.
+        is_minor = bool(client.get("is_minor") if isinstance(client, dict) else getattr(client, "is_minor", False))
+        setmore_target = client
+        setmore_customer_client_id = str(client.get("id") if isinstance(client, dict) else getattr(client, "id", ""))
+        if is_minor:
+            guardian_id = (
+                value(booking, "setmore_customer_client_id")
+                or value(booking, "guardian_client_id")
+                or (client.get("primary_guardian_id") if isinstance(client, dict) else getattr(client, "primary_guardian_id", None))
+            )
+            if not guardian_id:
+                logging.warning(
+                    "SETMORE_MINOR_GUARDIAN_MISSING booking_id=%s client_id=%s",
+                    booking_id,
+                    setmore_customer_client_id,
+                )
+                raise SetmoreError(
+                    "Minor appointment cannot be synced to Setmore without a linked guardian record."
+                )
+            guardian_doc = await db.crm_clients.find_one({"id": str(guardian_id)}, {"_id": 0})
+            if not guardian_doc or guardian_doc.get("is_minor"):
+                logging.warning(
+                    "SETMORE_MINOR_GUARDIAN_INVALID booking_id=%s guardian_id=%s",
+                    booking_id,
+                    guardian_id,
+                )
+                raise SetmoreError(
+                    "Minor appointment cannot be synced to Setmore because the guardian record is invalid or missing."
+                )
+            setmore_target = guardian_doc
+            setmore_customer_client_id = str(guardian_doc["id"])
+
         staff_key, service_key, customer_key = await asyncio.gather(
             cls.resolve_staff_key(db, therapist_id),
             cls.resolve_service_key(db, session_type, session_mode, funding_scope=funding_scope),
-            cls.resolve_customer_key(db, client),
+            cls.resolve_customer_key(db, setmore_target),
         )
 
         tz = ZoneInfo(cls.timezone())

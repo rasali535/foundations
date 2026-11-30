@@ -155,6 +155,79 @@ class BookingService:
                 exc.__class__.__name__
             )
 
+    @staticmethod
+    async def _resolve_booking_roles(
+        db: AsyncIOMotorDatabase,
+        client: CRMClient,
+        request: Any,
+        starts_at: str,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Resolve patient, guardian, initiator, payer, and Setmore customer roles."""
+        if getattr(client, "is_minor", False):
+            guardian_id = getattr(request, "guardian_client_id", None) or getattr(client, "primary_guardian_id", None)
+            if not guardian_id:
+                return None, "Minor appointments require a linked primary guardian."
+            guardian = await CRMService.get_client_by_id(db, str(guardian_id))
+            if not guardian or guardian.is_minor or guardian.status == "archived":
+                return None, "Minor appointments require a valid active adult guardian."
+
+            booked_by_id = getattr(request, "booked_by_client_id", None) or guardian.id
+            req_payer_type = getattr(request, "payer_type", None)
+            req_org_id = getattr(request, "organisation_id", None) or getattr(client, "organisation_id", None)
+
+            if req_payer_type == "organisation" or (req_payer_type is None and req_org_id):
+                if not req_org_id:
+                    return None, "Corporate-sponsored child booking requires a valid active organisation."
+                org = await db.organisations.find_one({"id": str(req_org_id)}, {"_id": 0})
+                eligible, reason, contact = await CorporateEntitlementService.validate_dependant_eligibility(
+                    db,
+                    organisation=org,
+                    guardian_client=guardian,
+                    child_dob=client.date_of_birth,
+                    reference=starts_at,
+                )
+                if not eligible:
+                    return None, reason or "Child is not eligible for corporate-sponsored counselling."
+                return {
+                    "guardian_client_id": guardian.id,
+                    "booked_by_client_id": booked_by_id,
+                    "payer_type": "organisation",
+                    "payer_client_id": None,
+                    "setmore_customer_client_id": guardian.id,
+                    "organisation_id": org["id"],
+                    "organisation_name": org.get("name"),
+                    "organisation_contact_id": contact["id"],
+                }, None
+
+            payer_client_id = (
+                getattr(request, "payer_client_id", None)
+                or getattr(client, "billing_client_id", None)
+                or guardian.id
+            )
+            return {
+                "guardian_client_id": guardian.id,
+                "booked_by_client_id": booked_by_id,
+                "payer_type": "private_client",
+                "payer_client_id": payer_client_id,
+                "setmore_customer_client_id": guardian.id,
+                "organisation_id": None,
+                "organisation_name": None,
+                "organisation_contact_id": None,
+            }, None
+
+        # Adult flow — preserves exact existing attribution
+        org_id = getattr(client, "organisation_id", None)
+        return {
+            "guardian_client_id": None,
+            "booked_by_client_id": getattr(request, "booked_by_client_id", None) or client.id,
+            "payer_type": "organisation" if org_id else "private_client",
+            "payer_client_id": None if org_id else (getattr(client, "billing_client_id", None) or client.id),
+            "setmore_customer_client_id": client.id,
+            "organisation_id": org_id,
+            "organisation_name": getattr(client, "organisation_name", None),
+            "organisation_contact_id": getattr(client, "organisation_contact_id", None),
+        }, None
+
     # ==================== Pending Booking Request Workflow ====================
     @staticmethod
     async def create_booking_request(
@@ -241,18 +314,29 @@ class BookingService:
                 )
             )
 
+        roles, role_error = await BookingService._resolve_booking_roles(
+            db, client, request, starts_at_iso
+        )
+        if role_error or not roles:
+            return None, role_error or "Unable to resolve booking roles."
+
         booking = Booking(
             client_id=client.id,
             client_number=client.client_number,
             client_name=f"{client.first_name} {client.last_name}".strip(),
             client_email=client.email,
             client_phone=client.phone,
-            organisation_id=getattr(client, "organisation_id", None),
-            organisation_name=getattr(client, "organisation_name", None),
-            organisation_contact_id=getattr(client, "organisation_contact_id", None),
-            organisation_attribution_source="current_client_link" if getattr(client, "organisation_id", None) else None,
-            organisation_attributed_at=now_iso() if getattr(client, "organisation_id", None) else None,
-            organisation_attributed_by=actor_id if getattr(client, "organisation_id", None) else None,
+            guardian_client_id=roles["guardian_client_id"],
+            booked_by_client_id=roles["booked_by_client_id"],
+            payer_type=roles["payer_type"],
+            payer_client_id=roles["payer_client_id"],
+            setmore_customer_client_id=roles["setmore_customer_client_id"],
+            organisation_id=roles["organisation_id"],
+            organisation_name=roles["organisation_name"],
+            organisation_contact_id=roles["organisation_contact_id"],
+            organisation_attribution_source="current_client_link" if roles["organisation_id"] else None,
+            organisation_attributed_at=now_iso() if roles["organisation_id"] else None,
+            organisation_attributed_by=actor_id if roles["organisation_id"] else None,
             therapist_id=None,
             therapist_name=None,
             assignment_status="awaiting_assignment",
@@ -690,18 +774,29 @@ class BookingService:
             participants_list.append(part_obj)
 
         # 8. Create Booking Record
+        roles, role_error = await BookingService._resolve_booking_roles(
+            db, client, request, starts_at_iso
+        )
+        if role_error or not roles:
+            return None, role_error or "Unable to resolve booking roles."
+
         booking = Booking(
             client_id=client.id,
             client_number=client.client_number,
             client_name=f"{client.first_name} {client.last_name}".strip(),
             client_email=client.email,
             client_phone=client.phone,
-            organisation_id=getattr(client, "organisation_id", None),
-            organisation_name=getattr(client, "organisation_name", None),
-            organisation_contact_id=getattr(client, "organisation_contact_id", None),
-            organisation_attribution_source="current_client_link" if getattr(client, "organisation_id", None) else None,
-            organisation_attributed_at=now_iso() if getattr(client, "organisation_id", None) else None,
-            organisation_attributed_by=actor_id if getattr(client, "organisation_id", None) else None,
+            guardian_client_id=roles["guardian_client_id"],
+            booked_by_client_id=roles["booked_by_client_id"],
+            payer_type=roles["payer_type"],
+            payer_client_id=roles["payer_client_id"],
+            setmore_customer_client_id=roles["setmore_customer_client_id"],
+            organisation_id=roles["organisation_id"],
+            organisation_name=roles["organisation_name"],
+            organisation_contact_id=roles["organisation_contact_id"],
+            organisation_attribution_source="current_client_link" if roles["organisation_id"] else None,
+            organisation_attributed_at=now_iso() if roles["organisation_id"] else None,
+            organisation_attributed_by=actor_id if roles["organisation_id"] else None,
             therapist_id=therapist.id,
             therapist_name=therapist.name,
             assignment_status="accepted",
@@ -1089,16 +1184,22 @@ class BookingService:
                 except Exception as exc:
                     logging.warning("Reschedule email dispatch failed: %s", exc.__class__.__name__)
                 try:
+                    contact_client, minor_name = await NotificationService.resolve_notification_recipient(
+                        db, client, bookings=[updated_booking]
+                    )
                     local_dt = parse_iso(updated_booking.starts_at)
                     if local_dt.tzinfo is None:
                         local_dt = local_dt.replace(tzinfo=timezone.utc)
                     local_dt = local_dt.astimezone(__import__("zoneinfo").ZoneInfo("Africa/Gaborone"))
+                    disp_name = contact_client.first_name or "Client"
+                    if minor_name:
+                        disp_name = f"{disp_name} (for {minor_name})"
                     await MetaWhatsAppTemplateService.send(
                         db,
-                        phone=client.phone,
+                        phone=contact_client.phone,
                         event="booking_rescheduled",
                         variables={
-                            "client_name": client.first_name or "Client",
+                            "client_name": disp_name,
                             "appointment_date": local_dt.strftime("%a %d %b %Y"),
                             "appointment_time": local_dt.strftime("%H:%M CAT"),
                         },
@@ -1214,16 +1315,22 @@ class BookingService:
             client = await CRMService.get_client_by_id(db, updated_booking.client_id)
             if client:
                 try:
+                    contact_client, minor_name = await NotificationService.resolve_notification_recipient(
+                        db, client, bookings=[updated_booking]
+                    )
                     local_dt = parse_iso(updated_booking.starts_at)
                     if local_dt.tzinfo is None:
                         local_dt = local_dt.replace(tzinfo=timezone.utc)
                     local_dt = local_dt.astimezone(__import__("zoneinfo").ZoneInfo("Africa/Gaborone"))
+                    disp_name = contact_client.first_name or "Client"
+                    if minor_name:
+                        disp_name = f"{disp_name} (for {minor_name})"
                     await MetaWhatsAppTemplateService.send(
                         db,
-                        phone=client.phone,
+                        phone=contact_client.phone,
                         event="booking_cancelled",
                         variables={
-                            "client_name": client.first_name or "Client",
+                            "client_name": disp_name,
                             "appointment_date": local_dt.strftime("%a %d %b %Y"),
                             "appointment_time": local_dt.strftime("%H:%M CAT"),
                         },

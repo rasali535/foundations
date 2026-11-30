@@ -136,7 +136,47 @@ class CorporateEntitlementService:
         reference: Optional[Any] = None,
         exclude_booking_id: Optional[str] = None,
     ) -> int:
+        def value(field: str):
+            return client.get(field) if isinstance(client, dict) else getattr(client, field, None)
+
         start_iso, end_iso = CorporateEntitlementService.month_bounds_utc(reference)
+        organisation_id = value("organisation_id")
+        client_id = str(value("id") or "")
+
+        shares_pool = True
+        if organisation_id:
+            org = await db.organisations.find_one(
+                {"id": organisation_id},
+                {"_id": 0, "dependant_shares_employee_allocation": 1},
+            )
+            if org is not None:
+                shares_pool = bool(org.get("dependant_shares_employee_allocation", True))
+
+        if organisation_id and shares_pool:
+            contact = await CorporateEntitlementService.get_contact_for_client(db, client)
+            if contact and contact.get("id"):
+                pool_docs = await db.crm_clients.find(
+                    {
+                        "organisation_id": organisation_id,
+                        "organisation_contact_id": contact["id"],
+                    },
+                    {"_id": 0, "id": 1},
+                ).to_list(200)
+                pool_ids = list({client_id, *(d["id"] for d in pool_docs if d.get("id"))})
+                if len(pool_ids) > 1:
+                    query: Dict[str, Any] = {
+                        "client_id": {"$in": pool_ids},
+                        "$or": [
+                            {"organisation_id": organisation_id},
+                            {"organisation_id": None},
+                        ],
+                        "starts_at": {"$gte": start_iso, "$lt": end_iso},
+                        "status": {"$in": ENTITLEMENT_STATUSES},
+                    }
+                    if exclude_booking_id:
+                        query["id"] = {"$ne": exclude_booking_id}
+                    return await db.bookings.count_documents(query)
+
         query = CorporateEntitlementService._client_booking_attribution_filter(client)
         query.update({
             "starts_at": {"$gte": start_iso, "$lt": end_iso},
@@ -226,12 +266,114 @@ class CorporateEntitlementService:
         }
 
     @staticmethod
+    def _age_years(dob_str: Optional[str], reference: Optional[Any] = None) -> Optional[int]:
+        if not dob_str:
+            return None
+        try:
+            born = datetime.fromisoformat(str(dob_str).strip()[:10]).date()
+        except Exception:
+            return None
+        ref_date = CorporateEntitlementService._parse_reference(reference).date()
+        years = ref_date.year - born.year - ((ref_date.month, ref_date.day) < (born.month, born.day))
+        return years
+
+    @staticmethod
+    async def validate_dependant_eligibility(
+        db: AsyncIOMotorDatabase,
+        organisation: Optional[Dict[str, Any]],
+        guardian_client: Any = None,
+        guardian_email: Optional[str] = None,
+        child_dob: Optional[str] = None,
+        reference: Optional[Any] = None,
+    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """Strictly verify whether a child/dependant qualifies for corporate-sponsored counselling."""
+        if not organisation or organisation.get("status") != "active":
+            return False, "This corporate organisation is not active.", None
+
+        if not organisation.get("dependant_counselling_enabled", False):
+            return False, (
+                f"{organisation.get('name', 'This organisation')} does not currently have "
+                "child/dependant counselling benefits enabled under its corporate agreement."
+            ), None
+
+        org_id = organisation.get("id")
+        contact = None
+
+        if guardian_client is not None:
+            g_contact_id = (
+                guardian_client.get("organisation_contact_id")
+                if isinstance(guardian_client, dict)
+                else getattr(guardian_client, "organisation_contact_id", None)
+            )
+            if g_contact_id:
+                contact = await db.organisation_contacts.find_one(
+                    {"id": str(g_contact_id), "organisation_id": org_id, "active": True},
+                    {"_id": 0},
+                )
+            if not contact:
+                g_email = (
+                    guardian_client.get("email")
+                    if isinstance(guardian_client, dict)
+                    else getattr(guardian_client, "email", None)
+                )
+                guardian_email = guardian_email or g_email
+
+        norm_email = CorporateEntitlementService.normalize_email(guardian_email)
+        if not contact and norm_email:
+            contact = await db.organisation_contacts.find_one(
+                {"organisation_id": org_id, "email_normalized": norm_email, "active": True},
+                {"_id": 0},
+            )
+
+        if not contact:
+            return False, (
+                "Only children of active registered employees are eligible for corporate-sponsored counselling. "
+                "The guardian is not linked to an active employee roster record for this organisation."
+            ), None
+
+        if contact.get("dependant_counselling_eligible") is False:
+            return False, (
+                "This employee account is not covered for child/dependant counselling under the corporate benefit."
+            ), None
+
+        max_age = int(organisation.get("dependant_max_age") or 18)
+        age = CorporateEntitlementService._age_years(child_dob, reference=reference)
+        if age is not None and age > max_age:
+            return False, (
+                f"Corporate dependant counselling covers dependants up to age {max_age}."
+            ), None
+
+        return True, None, contact
+
+    @staticmethod
     async def validate_slot(
         db: AsyncIOMotorDatabase,
         client: Any,
         starts_at: Any,
         exclude_booking_id: Optional[str] = None,
     ) -> Tuple[bool, Optional[str]]:
+        def value(field: str):
+            return client.get(field) if isinstance(client, dict) else getattr(client, field, None)
+
+        organisation_id = value("organisation_id")
+        if organisation_id and value("is_minor"):
+            org = await db.organisations.find_one({"id": organisation_id}, {"_id": 0})
+            guardian_id = value("primary_guardian_id")
+            guardian_doc = (
+                await db.crm_clients.find_one({"id": guardian_id}, {"_id": 0})
+                if guardian_id
+                else None
+            )
+            eligible, reason, _ = await CorporateEntitlementService.validate_dependant_eligibility(
+                db,
+                organisation=org,
+                guardian_client=guardian_doc,
+                child_dob=value("date_of_birth"),
+                reference=starts_at,
+            )
+            if not eligible:
+                return False, reason
+
         entitlement = await CorporateEntitlementService.remaining_for_client(
             db, client, reference=starts_at
         )

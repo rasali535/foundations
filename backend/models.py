@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Literal
 from uuid import uuid4
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator, model_validator
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -29,13 +29,22 @@ class Session(BaseModel):
 
 # ==================== CRM Client Models ====================
 
+VALID_GUARDIAN_CONSENT_STATUSES = {"pending", "granted", "verified", "revoked"}
+VALID_CLIENT_RECORD_ROLES = {"patient", "guardian_only", "patient_and_guardian"}
+
+def _empty_str_to_none(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
 class CRMClient(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     client_number: str  # e.g. "FCA-000001"
     first_name: str
     last_name: str
-    email: str
-    phone: str
+    email: Optional[str] = None
+    phone: Optional[str] = None
     date_of_birth: Optional[str] = None
     gender: Optional[str] = None
     location: Optional[str] = None
@@ -48,6 +57,15 @@ class CRMClient(BaseModel):
     organisation_contact_id: Optional[str] = None  # Corporate roster member, when applicable
     organisation_linked_at: Optional[str] = None
     organisation_link_source: Optional[str] = None  # intake, admin, historical_migration
+    record_role: str = "patient"  # patient, guardian_only, patient_and_guardian
+    is_minor: bool = False
+    primary_guardian_id: Optional[str] = None
+    guardian_relationship: Optional[str] = None
+    billing_client_id: Optional[str] = None
+    guardian_consent_status: Optional[str] = None  # pending, granted, verified, revoked
+    guardian_consent_recorded_at: Optional[str] = None
+    guardian_consent_recorded_by: Optional[str] = None
+    guardian_consent_signature: Optional[str] = None
     status: str = "active"  # active, inactive, archived, flagged_review
     tags: List[str] = Field(default_factory=list)
     setmore_customer_key: Optional[str] = None
@@ -57,8 +75,8 @@ class CRMClient(BaseModel):
 class CRMClientCreate(BaseModel):
     first_name: str
     last_name: str
-    email: EmailStr
-    phone: str
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = None
     date_of_birth: Optional[str] = None
     gender: Optional[str] = None
     location: Optional[str] = None
@@ -69,8 +87,63 @@ class CRMClientCreate(BaseModel):
     organisation_id: Optional[str] = None
     organisation_name: Optional[str] = None
     organisation_contact_id: Optional[str] = None
+    record_role: str = "patient"  # patient, guardian_only, patient_and_guardian
+    is_minor: bool = False
+    primary_guardian_id: Optional[str] = None
+    guardian_relationship: Optional[str] = None
+    billing_client_id: Optional[str] = None
+    guardian_consent_status: Optional[str] = None
+    guardian_consent_recorded_at: Optional[str] = None
+    guardian_consent_recorded_by: Optional[str] = None
+    guardian_consent_signature: Optional[str] = None
     status: str = "active"
     tags: List[str] = Field(default_factory=list)
+
+    @field_validator(
+        "email",
+        "phone",
+        "primary_guardian_id",
+        "guardian_relationship",
+        "billing_client_id",
+        "guardian_consent_status",
+        "guardian_consent_recorded_at",
+        "guardian_consent_recorded_by",
+        "guardian_consent_signature",
+        mode="before",
+    )
+    @classmethod
+    def normalize_blank_optional_strings(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def validate_minor_and_contact_requirements(self) -> "CRMClientCreate":
+        role = (self.record_role or "patient").strip().lower()
+        if role not in VALID_CLIENT_RECORD_ROLES:
+            raise ValueError(
+                f"Invalid record_role '{self.record_role}'. Must be one of {sorted(VALID_CLIENT_RECORD_ROLES)}."
+            )
+        self.record_role = role
+
+        if self.guardian_consent_status is not None:
+            normalized_consent = self.guardian_consent_status.strip().lower()
+            if normalized_consent not in VALID_GUARDIAN_CONSENT_STATUSES:
+                raise ValueError(
+                    f"Invalid guardian_consent_status '{self.guardian_consent_status}'. "
+                    f"Must be one of {sorted(VALID_GUARDIAN_CONSENT_STATUSES)}."
+                )
+            self.guardian_consent_status = normalized_consent
+
+        if self.is_minor:
+            if not self.primary_guardian_id:
+                raise ValueError("A minor client must specify a valid primary_guardian_id.")
+            self.record_role = "patient"
+        else:
+            if not self.email:
+                raise ValueError("Email address is required for adult client registration.")
+            if not self.phone or not self.phone.strip():
+                raise ValueError("Phone number is required for adult client registration.")
+
+        return self
 
 class CRMClientUpdate(BaseModel):
     first_name: Optional[str] = None
@@ -89,8 +162,67 @@ class CRMClientUpdate(BaseModel):
     organisation_contact_id: Optional[str] = None
     organisation_linked_at: Optional[str] = None
     organisation_link_source: Optional[str] = None
+    record_role: Optional[str] = None
+    is_minor: Optional[bool] = None
+    primary_guardian_id: Optional[str] = None
+    guardian_relationship: Optional[str] = None
+    billing_client_id: Optional[str] = None
+    guardian_consent_status: Optional[str] = None
+    guardian_consent_recorded_at: Optional[str] = None
+    guardian_consent_recorded_by: Optional[str] = None
+    guardian_consent_signature: Optional[str] = None
     status: Optional[str] = None
     tags: Optional[List[str]] = None
+
+    @field_validator(
+        "email",
+        "phone",
+        "primary_guardian_id",
+        "guardian_relationship",
+        "billing_client_id",
+        "guardian_consent_status",
+        "guardian_consent_recorded_at",
+        "guardian_consent_recorded_by",
+        "guardian_consent_signature",
+        mode="before",
+    )
+    @classmethod
+    def normalize_blank_optional_strings(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def validate_consent_status(self) -> "CRMClientUpdate":
+        if self.record_role is not None:
+            role = self.record_role.strip().lower()
+            if role not in VALID_CLIENT_RECORD_ROLES:
+                raise ValueError(
+                    f"Invalid record_role '{self.record_role}'. Must be one of {sorted(VALID_CLIENT_RECORD_ROLES)}."
+                )
+            self.record_role = role
+        if self.guardian_consent_status is not None:
+            normalized_consent = self.guardian_consent_status.strip().lower()
+            if normalized_consent not in VALID_GUARDIAN_CONSENT_STATUSES:
+                raise ValueError(
+                    f"Invalid guardian_consent_status '{self.guardian_consent_status}'. "
+                    f"Must be one of {sorted(VALID_GUARDIAN_CONSENT_STATUSES)}."
+                )
+            self.guardian_consent_status = normalized_consent
+        return self
+
+
+class ClientRelationship(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    guardian_client_id: str
+    dependent_client_id: str
+    relationship_type: str = "parent"  # parent, legal_guardian, foster_guardian, other
+    is_primary: bool = True
+    is_billing_responsible: bool = True
+    can_book: bool = True
+    can_receive_notifications: bool = True
+    status: str = "active"  # active, revoked
+    created_at: str = Field(default_factory=now_iso)
+    updated_at: str = Field(default_factory=now_iso)
+    revoked_at: Optional[str] = None
 
 # ==================== Intake Submission Models ====================
 
@@ -120,6 +252,10 @@ class CRMIntakeSubmission(BaseModel):
     organisation_id: Optional[str] = None
     organisation_name: Optional[str] = None
     organisation_code: Optional[str] = None
+    submitted_by_client_id: Optional[str] = None
+    submitted_as_role: str = "self"  # self, guardian
+    guardian_consent_signature: Optional[str] = None
+    safeguarding_restricted: bool = False
     version: str = "1.1"
     submitted_at: str = Field(default_factory=now_iso)
     created_at: str = Field(default_factory=now_iso)
@@ -243,6 +379,11 @@ class Booking(BaseModel):
     client_name: Optional[str] = None
     client_email: Optional[str] = None
     client_phone: Optional[str] = None
+    guardian_client_id: Optional[str] = None
+    booked_by_client_id: Optional[str] = None
+    payer_type: str = "private_client"  # private_client, organisation
+    payer_client_id: Optional[str] = None
+    setmore_customer_client_id: Optional[str] = None
     organisation_id: Optional[str] = None
     organisation_name: Optional[str] = None
     organisation_contact_id: Optional[str] = None
@@ -304,6 +445,12 @@ class BookingCreateRequest(BaseModel):
     virtual_meeting_link: Optional[str] = None
     participants: List[Dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    guardian_client_id: Optional[str] = None
+    booked_by_client_id: Optional[str] = None
+    payer_type: Optional[str] = None  # private_client, organisation
+    payer_client_id: Optional[str] = None
+    organisation_id: Optional[str] = None
+    organisation_contact_id: Optional[str] = None
     send_notifications: bool = True
     source: str = "admin"  # website, admin, whatsapp
 
@@ -321,6 +468,12 @@ class MultiBookingCreateRequest(BaseModel):
     virtual_meeting_link: Optional[str] = None
     participants: List[Dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    guardian_client_id: Optional[str] = None
+    booked_by_client_id: Optional[str] = None
+    payer_type: Optional[str] = None
+    payer_client_id: Optional[str] = None
+    organisation_id: Optional[str] = None
+    organisation_contact_id: Optional[str] = None
     send_notifications: bool = True
     source: str = "admin"
 
@@ -412,6 +565,9 @@ class Organisation(BaseModel):
     rate_individual: Optional[float] = None
     rate_couple: Optional[float] = None
     rate_family: Optional[float] = None
+    dependant_counselling_enabled: bool = False
+    dependant_max_age: int = 18
+    dependant_shares_employee_allocation: bool = True
     invoice_notes: Optional[str] = None
     notes: Optional[str] = None
     created_at: str = Field(default_factory=now_iso)
@@ -439,6 +595,9 @@ class OrganisationCreate(BaseModel):
     rate_individual: Optional[float] = None
     rate_couple: Optional[float] = None
     rate_family: Optional[float] = None
+    dependant_counselling_enabled: bool = False
+    dependant_max_age: int = 18
+    dependant_shares_employee_allocation: bool = True
     invoice_notes: Optional[str] = None
     notes: Optional[str] = None
 
@@ -464,6 +623,9 @@ class OrganisationUpdate(BaseModel):
     rate_individual: Optional[float] = None
     rate_couple: Optional[float] = None
     rate_family: Optional[float] = None
+    dependant_counselling_enabled: Optional[bool] = None
+    dependant_max_age: Optional[int] = None
+    dependant_shares_employee_allocation: Optional[bool] = None
     invoice_notes: Optional[str] = None
     notes: Optional[str] = None
 
@@ -477,6 +639,7 @@ class OrganisationContact(BaseModel):
     department: Optional[str] = None
     contact_type: str = "employee"  # employee, hr, billing, admin
     active: bool = True
+    dependant_counselling_eligible: Optional[bool] = None  # None inherits organisation setting
     base_session_allocation: int = 4
     extra_sessions_approved: int = 0  # Legacy compatibility; new approvals are month-specific
     extra_sessions_by_month: Dict[str, int] = Field(default_factory=dict)
