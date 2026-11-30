@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 import pytest_asyncio
 import bcrypt
@@ -144,18 +146,20 @@ async def test_authenticated_admin_workflow(test_app):
         note = note_res.json()
         assert note["is_pinned"] is True
 
-        # 5. Create Monthly Multi-Booking (4 slots)
+        # 5. Create Monthly Multi-Booking (4 future weekly slots)
+        first_slot = (datetime.now(timezone.utc) + timedelta(days=14)).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        rescheduled_first_slot = first_slot.replace(hour=11)
         multi_res = await ac.post("/api/bookings/multi", json={
             "client_id": client_id,
             "session_type": "individual",
             "session_mode": "in_person",
             "slots": [
-                {"starts_at": "2026-11-02T09:00:00Z"},
-                {"starts_at": "2026-11-09T09:00:00Z"},
-                {"starts_at": "2026-11-16T09:00:00Z"},
-                {"starts_at": "2026-11-23T09:00:00Z"}
+                {"starts_at": (first_slot + timedelta(weeks=i)).isoformat()}
+                for i in range(4)
             ],
-            "notes": "November monthly package",
+            "notes": "Monthly package",
             "send_notifications": False
         })
         assert multi_res.status_code == 200
@@ -166,12 +170,12 @@ async def test_authenticated_admin_workflow(test_app):
         # 6. Reschedule slot 1
         b1_id = created_bookings[0]["id"]
         reschedule_res = await ac.post(f"/api/bookings/{b1_id}/reschedule", json={
-            "new_starts_at": "2026-11-02T11:00:00Z",
+            "new_starts_at": rescheduled_first_slot.isoformat(),
             "reason": "Admin schedule adjustment",
             "send_notifications": False
         })
         assert reschedule_res.status_code == 200
-        assert reschedule_res.json()["starts_at"] == "2026-11-02T11:00:00+00:00"
+        assert reschedule_res.json()["starts_at"] == rescheduled_first_slot.isoformat()
 
         # 7. Cancel slot 2
         b2_id = created_bookings[1]["id"]
