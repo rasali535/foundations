@@ -14,7 +14,7 @@ import hmac
 import hashlib
 import base64
 from pathlib import Path
-from pydantic import BaseModel, Field, EmailStr, field_validator
+from pydantic import BaseModel, Field, EmailStr, field_validator, model_validator
 import bcrypt
 from typing import List, Optional, Dict, Any
 import uuid
@@ -90,8 +90,20 @@ async def lifespan(app: FastAPI):
         await db.crm_clients.create_index([("client_number", 1)], unique=True)
         await db.crm_clients.create_index([("created_at", -1)])
         await db.crm_clients.create_index([("organisation_id", 1)])
-        
+        await db.crm_clients.create_index([("primary_guardian_id", 1)])
+        await db.crm_clients.create_index([("billing_client_id", 1)])
+        await db.crm_clients.create_index([("is_minor", 1)])
+        await db.crm_clients.create_index([("record_role", 1)])
+        await db.client_relationships.create_index([("guardian_client_id", 1), ("status", 1)])
+        await db.client_relationships.create_index([("dependent_client_id", 1), ("status", 1)])
+        await db.client_relationships.create_index(
+            [("guardian_client_id", 1), ("dependent_client_id", 1)],
+            unique=True,
+        )
+
         await db.bookings.create_index([("client_id", 1)])
+        await db.bookings.create_index([("guardian_client_id", 1)])
+        await db.bookings.create_index([("payer_client_id", 1)])
         await db.bookings.create_index([("therapist_id", 1)])
         await db.bookings.create_index([("starts_at", 1)])
         await db.bookings.create_index([("status", 1)])
@@ -114,6 +126,7 @@ async def lifespan(app: FastAPI):
         await db.resend_inbound_messages.create_index([("email_id", 1)], unique=True, sparse=True)
         await NotificationOutbox.indexes(db)
         await db.whatsapp_dispatch_claims.create_index([("event_key", 1)], unique=True)
+        await db.child_intake_tokens.create_index([("token_hash", 1)], unique=True)
         
         # Seed default therapists if missing
         await TherapistService.seed_defaults_if_empty(db)
@@ -441,18 +454,12 @@ class ClinicalSafetyScreen(BaseModel):
     risk_explanation: Optional[str] = None
 
 class ClinicalIntakeCreate(BaseModel):
-    @field_validator('phone')
-    @classmethod
-    def validate_phone(cls, value):
-        from services.phone_validation import international_phone
-        return international_phone(value)
-
     full_name: str
     dob: str
     age: Optional[str] = None
     gender: Optional[str] = None
-    phone: str
-    email: EmailStr
+    phone: Optional[str] = None
+    email: Optional[EmailStr] = None
     location: Optional[str] = None
     preferred_contact_method: str = "Phone call"
     emergency_contact_name: str
@@ -470,6 +477,41 @@ class ClinicalIntakeCreate(BaseModel):
     typed_signature: str
     consent_date: str
     organisation_code: Optional[str] = None
+    is_minor_intake: bool = False
+    dependent_client_id: Optional[str] = None
+    child_intake_token: Optional[str] = None
+    guardian_full_name: Optional[str] = None
+    guardian_email: Optional[EmailStr] = None
+    guardian_phone: Optional[str] = None
+    guardian_relationship: Optional[str] = None
+
+    @field_validator("email", "phone", "guardian_email", "guardian_phone", "guardian_full_name", "guardian_relationship", "dependent_client_id", "child_intake_token", mode="before")
+    @classmethod
+    def _blank_to_none(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_contacts(self):
+        from services.phone_validation import international_phone
+        if self.is_minor_intake:
+            if not self.guardian_full_name:
+                raise ValueError("Guardian full name is required for a child/dependant intake.")
+            if not self.guardian_email:
+                raise ValueError("Guardian email address is required for a child/dependant intake.")
+            if not self.guardian_phone:
+                raise ValueError("Guardian phone number is required for a child/dependant intake.")
+            self.guardian_phone = international_phone(self.guardian_phone)
+            if self.phone:
+                self.phone = international_phone(self.phone)
+        else:
+            if not self.email:
+                raise ValueError("Email address is required.")
+            if not self.phone:
+                raise ValueError("Phone number is required.")
+            self.phone = international_phone(self.phone)
+        return self
 
 class ClinicalIntakeRecord(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))

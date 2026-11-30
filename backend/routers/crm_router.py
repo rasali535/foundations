@@ -5,7 +5,7 @@ from models import (
     CRMNote, CRMNoteCreate, CRMNoteUpdate,
     HistoricalOrganisationLinkRequest, now_iso
 )
-from services.crm_service import CRMService
+from services.crm_service import CRMService, ClientValidationError, AmbiguousMinorMatchError
 from services.intake_service import IntakeService
 from services.therapist_service import TherapistService
 from services.booking_service import BookingService
@@ -193,12 +193,17 @@ async def create_client_manual(
     if user.get("role") == "therapist":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Therapist cannot create clients manually")
     db = get_db(request)
-    client, _ = await CRMService.find_or_create_client(
-        db,
-        payload.model_dump(),
-        actor_id=user.get("user_id"),
-        actor_name=user.get("name")
-    )
+    try:
+        client, _ = await CRMService.find_or_create_client(
+            db,
+            payload.model_dump(),
+            actor_id=user.get("user_id"),
+            actor_name=user.get("name")
+        )
+    except AmbiguousMinorMatchError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ClientValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return client
 
 @crm_router.delete("/clients/{client_id}")
@@ -322,12 +327,45 @@ async def get_client_profile(
         activity_cursor = db.crm_activity_log.find({"client_id": client_id}, {"_id": 0}).sort("created_at", -1).limit(50)
         activity_logs = await activity_cursor.to_list(50)
 
+    # Guardian / Dependents operational metadata (never exposes another person's clinical intakes)
+    primary_guardian = None
+    dependents = []
+    if client.is_minor and client.primary_guardian_id:
+        guardian_obj = await CRMService.get_client_by_id(db, client.primary_guardian_id)
+        if guardian_obj:
+            primary_guardian = {
+                "id": guardian_obj.id,
+                "client_number": guardian_obj.client_number,
+                "first_name": guardian_obj.first_name,
+                "last_name": guardian_obj.last_name,
+                "email": guardian_obj.email,
+                "phone": guardian_obj.phone,
+                "record_role": guardian_obj.record_role,
+            }
+    elif role != "therapist":
+        dep_objs = await CRMService.list_dependents_for_guardian(db, client_id)
+        dependents = [
+            {
+                "id": d.id,
+                "client_number": d.client_number,
+                "first_name": d.first_name,
+                "last_name": d.last_name,
+                "date_of_birth": d.date_of_birth,
+                "guardian_relationship": d.guardian_relationship,
+                "guardian_consent_status": d.guardian_consent_status,
+                "status": d.status,
+            }
+            for d in dep_objs
+        ]
+
     return {
         "client": client,
         "intakes": intakes,
         "bookings": bookings,
         "notes": notes,
-        "activity_logs": activity_logs
+        "activity_logs": activity_logs,
+        "primary_guardian": primary_guardian,
+        "dependents": dependents,
     }
 
 # ==================== Dedicated Intake Access Endpoints ====================
@@ -405,9 +443,12 @@ async def update_client_profile(
     if user.get("role") == "therapist":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Therapist cannot edit core client profile")
     db = get_db(request)
-    updated = await CRMService.update_client(
-        db, client_id, payload, actor_id=user.get("user_id"), actor_name=user.get("name")
-    )
+    try:
+        updated = await CRMService.update_client(
+            db, client_id, payload, actor_id=user.get("user_id"), actor_name=user.get("name")
+        )
+    except ClientValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if not updated:
         raise HTTPException(status_code=404, detail="Client not found")
     return updated

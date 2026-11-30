@@ -127,6 +127,8 @@ class PublicBookingCreate(BaseModel):
     starts_at: str
     ends_at: Optional[str] = None
     organisation_code: Optional[str] = None
+    guardian_client_id: Optional[str] = None
+    payer_type: Optional[str] = None
 
 
 class PublicBookingConfirmation(BaseModel):
@@ -252,6 +254,9 @@ async def create_public_booking(payload: PublicBookingCreate, request: Request):
         session_mode=payload.session_mode,
         starts_at=payload.starts_at,
         ends_at=payload.ends_at,
+        guardian_client_id=payload.guardian_client_id,
+        booked_by_client_id=payload.guardian_client_id or payload.client_id,
+        payer_type=payload.payer_type,
         send_notifications=False,
         source="website_intake",
     )

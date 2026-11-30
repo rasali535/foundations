@@ -343,7 +343,7 @@ const AdminClientDetail = () => {
     );
   }
 
-  const { client, intakes, bookings, notes, activity_logs } = profile;
+  const { client, intakes, bookings, notes, activity_logs, primary_guardian, dependents = [] } = profile;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -396,10 +396,43 @@ const AdminClientDetail = () => {
                 }`}>
                   {client.status}
                 </span>
+                {client.is_minor && (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                    Minor / Dependant
+                  </span>
+                )}
+                {client.record_role === 'guardian_only' && (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-800">
+                    Guardian Only (Non-Patient)
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 mt-1">
                 {client.organisation_name ? `Corporate Client (${client.organisation_name})` : 'Individual Private Client'}
+                {primary_guardian && (
+                  <>
+                    {' • '}Responsible Guardian:{' '}
+                    <Link to={`/admin/crm/clients/${primary_guardian.id}`} className="font-semibold text-emerald-700 hover:underline">
+                      {primary_guardian.first_name} {primary_guardian.last_name} ({primary_guardian.client_number})
+                    </Link>
+                    {primary_guardian.phone ? ` · ${primary_guardian.phone}` : ''}
+                  </>
+                )}
               </p>
+              {dependents.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-slate-600">Linked Dependants:</span>
+                  {dependents.map((dep) => (
+                    <Link
+                      key={dep.id}
+                      to={`/admin/crm/clients/${dep.id}`}
+                      className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-semibold hover:bg-amber-100 transition"
+                    >
+                      {dep.first_name} {dep.last_name} ({dep.guardian_relationship || 'child'})
+                    </Link>
+                  ))}
+                </div>
+              )}
 
               {/* Contact metadata row */}
               <div className="flex flex-wrap items-center gap-4 mt-3 text-xs text-slate-600">

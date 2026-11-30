@@ -179,9 +179,11 @@ def install_day_first_flow(service_cls) -> None:
         context = session.get("context") or {}
 
         if state == "choose_type":
+            if upper_text in {"4", "5", "6"}:
+                return await original_handle(db, sender_value, text_value)
             type_map = {"1": "individual", "2": "couple", "3": "family"}
             if upper_text not in type_map:
-                return "Please reply 1 for Individual, 2 for Couple, or 3 for Family."
+                return "Please reply 1 for Individual, 2 for Couple, 3 for Family, 4 to Register a child/dependant, 5 to Book for a registered child, or 6 to Speak to the team."
 
             mode = context.get("session_mode")
             if mode not in {"in_person", "virtual"}:
@@ -335,15 +337,20 @@ def install_day_first_flow(service_cls) -> None:
                 return "That booking selection expired. Send BOOK to start again."
 
             if raw_text == "1" or len(monthly_series) <= 1:
+                booking_patient_id = context.get("patient_client_id") or client_id
                 booking, error = await BookingService.create_booking_request(
                     db,
                     BookingCreateRequest(
-                        client_id=client_id,
+                        client_id=booking_patient_id,
                         therapist_id=None,
                         session_type=context["session_type"],
                         session_mode=context["session_mode"],
                         starts_at=selected["starts_at"],
                         ends_at=selected["ends_at"],
+                        guardian_client_id=context.get("guardian_client_id"),
+                        booked_by_client_id=client_id,
+                        payer_type=context.get("payer_type"),
+                        organisation_id=context.get("organisation_id"),
                         send_notifications=False,
                         source="whatsapp",
                     ),

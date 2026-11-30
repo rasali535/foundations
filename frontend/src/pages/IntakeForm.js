@@ -1,15 +1,28 @@
 import { formatCatDateTime } from '../utils/clinicalTime';
 import { useState, useEffect } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import SEO from '../components/SEO';
 import './IntakeForm.css';
 
 const IntakeForm = () => {
     const { organisationCode } = useParams();
+    const [searchParams] = useSearchParams();
+    const initialIntakeToken = (searchParams.get('token') || '').trim();
+    const initialChildId = (searchParams.get('child') || '').trim();
+    const initialMinorMode = searchParams.get('minor') === '1' || Boolean(initialIntakeToken) || Boolean(initialChildId);
     const corporateCode = (organisationCode || '').trim().toUpperCase();
     const API = `${process.env.REACT_APP_BACKEND_URL || ''}/api`;
 
     const [step, setStep] = useState(1);
+    const [isMinorIntake, setIsMinorIntake] = useState(initialMinorMode);
+    const [dependentClientId] = useState(initialChildId);
+    const [childIntakeToken] = useState(initialIntakeToken);
+    const [guardianData, setGuardianData] = useState({
+        full_name: '',
+        email: '',
+        phone: '',
+        relationship: 'parent'
+    });
     
     const [formData, setFormData] = useState({
         full_name: '',
@@ -176,9 +189,21 @@ const IntakeForm = () => {
 
     const validateStep = () => {
         if (step === 1) {
-            if (!formData.full_name.trim()) return 'Full Name is required.';
-            if (!formData.email.trim()) return 'Email Address is required.';
-            if (!/^\+[1-9]\d{7,14}$/.test(formData.phone.replace(/[\s().-]/g, ''))) return 'Enter your phone number with its country code, for example +26771234567.';
+            if (!formData.full_name.trim()) return isMinorIntake ? "Child's Full Name is required." : 'Full Name is required.';
+            if (isMinorIntake) {
+                if (!formData.dob.trim()) return "Child's Date of Birth is required.";
+                if (!guardianData.full_name.trim()) return 'Guardian Full Name is required.';
+                if (!guardianData.email.trim()) return 'Guardian Email Address is required.';
+                if (!/^\+[1-9]\d{7,14}$/.test(guardianData.phone.replace(/[\s().-]/g, ''))) {
+                    return 'Enter the guardian phone number with its country code, for example +26771234567.';
+                }
+                if (formData.phone.trim() && !/^\+[1-9]\d{7,14}$/.test(formData.phone.replace(/[\s().-]/g, ''))) {
+                    return 'If entered, the child phone number must include its country code (e.g. +26771234567).';
+                }
+            } else {
+                if (!formData.email.trim()) return 'Email Address is required.';
+                if (!/^\+[1-9]\d{7,14}$/.test(formData.phone.replace(/[\s().-]/g, ''))) return 'Enter your phone number with its country code, for example +26771234567.';
+            }
         }
         if (step === 2) {
             if (!formData.emergency_name.trim()) return 'Emergency Contact Name is required.';
@@ -273,7 +298,14 @@ const IntakeForm = () => {
             consent_acknowledged: true,
             typed_signature: formData.signature,
             consent_date: formData.consent_date,
-            organisation_code: corporateCode || undefined
+            organisation_code: corporateCode || undefined,
+            is_minor_intake: isMinorIntake,
+            dependent_client_id: isMinorIntake && dependentClientId ? dependentClientId : undefined,
+            child_intake_token: isMinorIntake && childIntakeToken ? childIntakeToken : undefined,
+            guardian_full_name: isMinorIntake ? guardianData.full_name.trim() : undefined,
+            guardian_email: isMinorIntake ? guardianData.email.trim() : undefined,
+            guardian_phone: isMinorIntake ? guardianData.phone.trim() : undefined,
+            guardian_relationship: isMinorIntake ? guardianData.relationship : undefined
         };
 
         try {
@@ -343,7 +375,9 @@ const IntakeForm = () => {
                     session_mode: bookingMode,
                     starts_at: selectedSlot.starts_at,
                     ends_at: selectedSlot.ends_at,
-                    organisation_code: corporateCode || undefined
+                    organisation_code: corporateCode || undefined,
+                    guardian_client_id: intakeResult.guardian_client_id || undefined,
+                    payer_type: intakeResult.payer_type || undefined
                 })
             });
             const data = await res.json();
@@ -478,13 +512,74 @@ const IntakeForm = () => {
                                         <div className="form-step-content">
                                             <div className="step-header">
                                                 <span className="step-count">Step 1 of 5</span>
-                                                <h2>Personal & Contact Details</h2>
-                                                <p>Please provide your basic contact and demographic information.</p>
+                                                <h2>{isMinorIntake ? 'Child / Dependant & Guardian Details' : 'Personal & Contact Details'}</h2>
+                                                <p>{isMinorIntake ? "Enter the child's patient details and your guardian contact details. The child does not need their own email or phone number." : 'Please provide your basic contact and demographic information.'}</p>
                                             </div>
+
+                                            <div className="form-group full-width" style={{ marginBottom: '18px', padding: '12px 14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', margin: 0 }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isMinorIntake}
+                                                        onChange={(e) => setIsMinorIntake(e.target.checked)}
+                                                    />
+                                                    <span><strong>I am a parent or legal guardian registering / completing intake for a child or dependant</strong></span>
+                                                </label>
+                                            </div>
+
+                                            {isMinorIntake && (
+                                                <div className="form-grid" style={{ marginBottom: '20px', padding: '14px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px' }}>
+                                                    <div className="form-group full-width">
+                                                        <label htmlFor="guardian_full_name">Parent / Guardian Full Name <span className="required-star">*</span></label>
+                                                        <input
+                                                            type="text"
+                                                            id="guardian_full_name"
+                                                            value={guardianData.full_name}
+                                                            onChange={(e) => setGuardianData({ ...guardianData, full_name: e.target.value })}
+                                                            placeholder="e.g. Ali Chiwartze"
+                                                            required
+                                                        />
+                                                    </div>
+                                                    <div className="form-group">
+                                                        <label htmlFor="guardian_email">Guardian Email Address {corporateCode ? '(Registered Work Email)' : ''} <span className="required-star">*</span></label>
+                                                        <input
+                                                            type="email"
+                                                            id="guardian_email"
+                                                            value={guardianData.email}
+                                                            onChange={(e) => setGuardianData({ ...guardianData, email: e.target.value })}
+                                                            placeholder="e.g. ali@example.com"
+                                                            required
+                                                        />
+                                                    </div>
+                                                    <div className="form-group">
+                                                        <label htmlFor="guardian_phone">Guardian WhatsApp / Phone Number <span className="required-star">*</span></label>
+                                                        <input
+                                                            type="tel"
+                                                            id="guardian_phone"
+                                                            value={guardianData.phone}
+                                                            onChange={(e) => setGuardianData({ ...guardianData, phone: e.target.value })}
+                                                            placeholder="e.g. +267 71 234 567"
+                                                            required
+                                                        />
+                                                    </div>
+                                                    <div className="form-group full-width">
+                                                        <label htmlFor="guardian_relationship">Relationship to Child</label>
+                                                        <select
+                                                            id="guardian_relationship"
+                                                            value={guardianData.relationship}
+                                                            onChange={(e) => setGuardianData({ ...guardianData, relationship: e.target.value })}
+                                                        >
+                                                            <option value="parent">Parent</option>
+                                                            <option value="legal_guardian">Legal Guardian</option>
+                                                            <option value="other">Other Authorised Guardian</option>
+                                                        </select>
+                                                    </div>
+                                                </div>
+                                            )}
 
                                             <div className="form-grid">
                                                 <div className="form-group full-width">
-                                                    <label htmlFor="full_name">Full Name <span className="required-star">*</span></label>
+                                                    <label htmlFor="full_name">{isMinorIntake ? "Child's Full Name" : 'Full Name'} <span className="required-star">*</span></label>
                                                     <input 
                                                         type="text" 
                                                         id="full_name"
@@ -528,7 +623,7 @@ const IntakeForm = () => {
                                                 </div>
 
                                                 <div className="form-group">
-                                                    <label htmlFor="phone">Phone Number <span className="required-star">*</span></label>
+                                                    <label htmlFor="phone">{isMinorIntake ? "Child's Phone Number (Optional)" : 'Phone Number'} {!isMinorIntake && <span className="required-star">*</span>}</label>
                                                     <select aria-label="Phone country code" value={phoneCountryCode} onChange={(e) => {
                                                         const next = e.target.value;
                                                         setPhoneCountryCode(next);
@@ -550,19 +645,19 @@ const IntakeForm = () => {
                                                         value={formData.phone} 
                                                         onChange={(e) => updateFormData({ phone: e.target.value })}
                                                         placeholder="e.g. +267 72 123 456" 
-                                                        required
+                                                        required={!isMinorIntake}
                                                     />
                                                 </div>
 
                                                 <div className="form-group">
-                                                    <label htmlFor="email">Email Address <span className="required-star">*</span></label>
+                                                    <label htmlFor="email">{isMinorIntake ? "Child's Email Address (Optional)" : 'Email Address'} {!isMinorIntake && <span className="required-star">*</span>}</label>
                                                     <input 
                                                         type="email" 
                                                         id="email"
                                                         value={formData.email} 
                                                         onChange={(e) => updateFormData({ email: e.target.value })}
                                                         placeholder="e.g. john@example.com" 
-                                                        required
+                                                        required={!isMinorIntake}
                                                     />
                                                 </div>
 
