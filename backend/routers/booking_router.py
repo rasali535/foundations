@@ -20,6 +20,7 @@ from services.whatsapp_booking_bot_day_flow import install_day_first_flow
 from services.whatsapp_notification_resilience import install_whatsapp_retry_wrappers
 from services.therapist_service import TherapistService
 from services.scheduling_service import SchedulingService
+from services.audit_service import AuditService
 
 # Keep slot discovery optimized and present WhatsApp availability as day -> time.
 # The existing booking service remains authoritative for conflict checks, CRM writes,
@@ -29,6 +30,11 @@ install_day_first_flow(WhatsAppBookingBotService)
 install_whatsapp_retry_wrappers()
 
 booking_router = APIRouter(prefix="/bookings", tags=["Bookings"])
+
+
+class BookingAmendmentRequest(BaseModel):
+    session_type: str = Field(..., pattern="^(individual|couple|family)$")
+    reason: str = Field(..., min_length=3, max_length=500)
 
 
 class WhatsAppInboundMessage(BaseModel):
@@ -421,6 +427,60 @@ async def get_booking_details(
         raise HTTPException(status_code=403, detail="Access to booking denied")
 
     return Booking(**booking_doc)
+
+
+@booking_router.patch("/{booking_id}/amend", response_model=Booking)
+async def amend_booking_type(
+    booking_id: str,
+    payload: BookingAmendmentRequest,
+    request: Request,
+    user: Dict = Depends(require_staff_or_therapist),
+):
+    """Allow administrators to amend the session type without recreating the booking."""
+    if user.get("role") not in ("admin", "super_admin", "clinical_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator permissions required")
+
+    db = get_db(request)
+    booking_doc = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
+    if not booking_doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+
+    current_type = booking_doc.get("session_type")
+    if current_type == payload.session_type:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The booking already has this session type.")
+    if booking_doc.get("status") not in ("pending", "confirmed"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only pending or confirmed bookings can be amended.")
+
+    if booking_doc.get("setmore_appointment_id"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This booking is linked to a Setmore appointment. Amend the service in Setmore first; this booking has not been changed.")
+
+    invoice_id = booking_doc.get("active_invoice_id")
+    if invoice_id:
+        invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1, "invoice_number": 1})
+        if invoice and invoice.get("status") in ("issued", "paid"):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This booking is locked by an issued or paid invoice. Resolve the invoice before amending the session type.")
+
+    participant_count = len(booking_doc.get("participants") or [])
+    result = await db.bookings.update_one(
+        {"id": booking_id, "session_type": current_type, "status": {"$in": ["pending", "confirmed"]}},
+        {"$set": {"session_type": payload.session_type, "updated_at": now_iso()}},
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The booking changed while you were editing it. Refresh and try again.")
+
+    updated_doc = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
+    updated_booking = Booking(**updated_doc)
+    await AuditService.log_activity(
+        db, action="booking_type_amended", actor_user_id=user.get("user_id"),
+        actor_name=user.get("name"), client_id=updated_booking.client_id, booking_id=booking_id,
+        metadata={
+            "previous_session_type": current_type,
+            "new_session_type": payload.session_type,
+            "participant_count": participant_count,
+            "reason": payload.reason,
+        },
+    )
+    return updated_booking
 
 
 @booking_router.post("/{booking_id}/reschedule", response_model=Booking)
