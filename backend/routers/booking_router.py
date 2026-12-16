@@ -451,9 +451,6 @@ async def amend_booking_type(
     if booking_doc.get("status") not in ("pending", "confirmed"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only pending or confirmed bookings can be amended.")
 
-    if booking_doc.get("setmore_appointment_id"):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This booking is linked to a Setmore appointment. Amend the service in Setmore first; this booking has not been changed.")
-
     invoice_id = booking_doc.get("active_invoice_id")
     if invoice_id:
         invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1, "invoice_number": 1})

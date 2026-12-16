@@ -66,22 +66,31 @@ async def test_admin_can_amend_booking_type_and_audit_change(old_type, new_type)
 
 
 @pytest.mark.asyncio
-async def test_amendment_rejects_setmore_linked_booking_without_changing_it():
+async def test_amendment_allows_setmore_linked_booking_and_preserves_appointment():
     client = AsyncMongoMockClient()
     db = client["booking_amendment_setmore"]
-    await _booking(db, setmore_appointment_id="setmore-appointment-1")
+    starts = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    ends = (datetime.now(timezone.utc) + timedelta(days=7, hours=1)).isoformat()
+    await _booking(
+        db,
+        setmore_appointment_id="setmore-appointment-1",
+        setmore_service_key="setmore-service-1",
+        starts_at=starts,
+        ends_at=ends,
+    )
 
-    with pytest.raises(HTTPException) as exc:
-        await amend_booking_type(
-            "booking-amend-1",
-            BookingAmendmentRequest(session_type="couple", reason="Partner will attend"),
-            _request(db),
-            {"user_id": "admin-1", "name": "Admin", "role": "admin"},
-        )
+    updated = await amend_booking_type(
+        "booking-amend-1",
+        BookingAmendmentRequest(session_type="couple", reason="Partner will attend"),
+        _request(db),
+        {"user_id": "admin-1", "name": "Admin", "role": "admin"},
+    )
 
-    assert exc.value.status_code == 409
-    stored = await db.bookings.find_one({"id": "booking-amend-1"})
-    assert stored["session_type"] == "individual"
+    assert updated.session_type == "couple"
+    assert updated.setmore_appointment_id == "setmore-appointment-1"
+    assert updated.setmore_service_key == "setmore-service-1"
+    assert updated.starts_at == starts
+    assert updated.ends_at == ends
 
 
 @pytest.mark.asyncio
