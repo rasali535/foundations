@@ -42,6 +42,8 @@ const AdminBookings = () => {
   const [multiModalOpen, setMultiModalOpen] = useState(false);
   const [rescheduleModalOpen, setRescheduleModalOpen] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [amendModalOpen, setAmendModalOpen] = useState(false);
+  const [amendForm, setAmendForm] = useState({ session_type: 'individual', reason: '' });
   const [selectedBooking, setSelectedBooking] = useState(null);
 
   // Single booking form state
@@ -242,6 +244,24 @@ const AdminBookings = () => {
       await fetchBookings(page);
     } catch (err) {
       setActionError(err.response?.data?.detail || `Could not ${decision} appointment.`);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Amend booking session type (admin-only)
+  const handleAmendSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedBooking) return;
+    setActionError('');
+    setActionLoading(true);
+    try {
+      await api.patch(`/bookings/${selectedBooking.id}/amend`, amendForm);
+      setAmendModalOpen(false);
+      setSelectedBooking(null);
+      await fetchBookings(page);
+    } catch (err) {
+      setActionError(err.response?.data?.detail || 'Failed to amend booking.');
     } finally {
       setActionLoading(false);
     }
@@ -489,6 +509,16 @@ const AdminBookings = () => {
                                 Decline and request reschedule
                               </button>
                             </>
+                          )}
+                          {['admin', 'super_admin', 'clinical_admin'].includes(user?.role) && ['pending', 'confirmed'].includes(booking.status) && (
+                            <button type="button" onClick={() => {
+                              setSelectedBooking(booking);
+                              setAmendForm({ session_type: booking.session_type, reason: '' });
+                              setActionError('');
+                              setAmendModalOpen(true);
+                            }} className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold rounded-lg transition">
+                              Amend Type
+                            </button>
                           )}
                           <button
                             onClick={() => {
@@ -829,6 +859,42 @@ const AdminBookings = () => {
                 >
                   {actionLoading ? 'Pre-Checking & Booking...' : 'Confirm Multi-Booking Batch'}
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Booking Type Amendment Modal */}
+      {amendModalOpen && selectedBooking && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="font-bold text-slate-900 text-base">Amend Booking Type</h3>
+              <button type="button" onClick={() => setAmendModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-600 rounded"><X className="w-5 h-5" /></button>
+            </div>
+            {actionError && <div className="mx-5 mt-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs">{actionError}</div>}
+            <form onSubmit={handleAmendSubmit} className="p-5 space-y-4">
+              <div className="text-xs text-slate-600">
+                <p>Booking for <strong>{selectedBooking.client_name}</strong></p>
+                <p className="mt-1">Current type: <strong>{selectedBooking.session_type}</strong></p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">New booking type</label>
+                <select required value={amendForm.session_type} onChange={(e) => setAmendForm({ ...amendForm, session_type: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs">
+                  <option value="individual">Individual</option><option value="couple">Couple</option><option value="family">Family</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Reason for amendment *</label>
+                <textarea required minLength={3} maxLength={500} value={amendForm.reason} onChange={(e) => setAmendForm({ ...amendForm, reason: e.target.value })} placeholder="e.g. Client requested that their partner attend" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs min-h-20" />
+              </div>
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
+                This changes the booking type only. Existing participants and appointment time are preserved. Setmore-linked bookings and issued/paid invoices must be resolved before amendment. Confirm participant details and any price or duration change separately.
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onClick={() => setAmendModalOpen(false)} className="px-4 py-2 border border-slate-200 text-slate-600 text-xs font-semibold rounded-lg">Cancel</button>
+                <button type="submit" disabled={actionLoading || amendForm.session_type === selectedBooking.session_type || amendForm.reason.trim().length < 3} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg disabled:opacity-50">{actionLoading ? 'Saving...' : 'Confirm Amendment'}</button>
               </div>
             </form>
           </div>
