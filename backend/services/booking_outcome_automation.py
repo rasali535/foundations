@@ -75,7 +75,7 @@ class BookingOutcomeAutomation:
 
     @staticmethod
     async def flag_unresolved_outcomes(db, now=None, followup_hours: int = 24):
-        """Flag prompts that received no therapist response for admin review."""
+        """Flag unconfirmed outcomes or prompts that could not be delivered."""
         from services.audit_service import AuditService
 
         current = now or utc_now()
@@ -86,17 +86,25 @@ class BookingOutcomeAutomation:
         async for booking in db.bookings.find(
             {
                 "status": "confirmed",
-                "session_outcome_prompt_sent_at": {"$exists": True},
                 "session_outcome_followup_required": {"$ne": True},
             },
-            {"_id": 0, "id": 1, "client_id": 1, "session_outcome_prompt_sent_at": 1},
+            {"_id": 0, "id": 1, "client_id": 1, "ends_at": 1, "session_outcome_prompt_sent_at": 1},
         ):
+            sent_at_value = booking.get("session_outcome_prompt_sent_at")
             try:
-                sent_at = utc_datetime(booking["session_outcome_prompt_sent_at"])
+                if sent_at_value:
+                    reference_time = utc_datetime(sent_at_value)
+                    reason = "therapist_outcome_unconfirmed"
+                    audit_metadata = {"prompt_sent_at": sent_at_value}
+                else:
+                    reference_time = utc_datetime(booking["ends_at"])
+                    reason = "therapist_outcome_prompt_not_delivered"
+                    audit_metadata = {"session_ended_at": booking["ends_at"]}
             except (KeyError, TypeError, ValueError):
                 continue
-            if sent_at + timedelta(hours=followup_hours) > current:
+            if reference_time + timedelta(hours=followup_hours) > current:
                 continue
+
             result = await db.bookings.update_one(
                 {
                     "id": booking["id"],
@@ -105,11 +113,12 @@ class BookingOutcomeAutomation:
                 },
                 {"$set": {
                     "session_outcome_followup_required": True,
-                    "session_outcome_followup_reason": "therapist_outcome_unconfirmed",
+                    "session_outcome_followup_reason": reason,
                     "session_outcome_followup_checked_at": current.isoformat(),
                 }},
             )
             if result.modified_count:
+                audit_metadata["reason"] = reason
                 await AuditService.log_activity(
                     db,
                     action="booking_outcome_followup_required",
@@ -117,10 +126,7 @@ class BookingOutcomeAutomation:
                     actor_name="Booking Outcome Automation",
                     client_id=booking.get("client_id"),
                     booking_id=booking["id"],
-                    metadata={
-                        "reason": "therapist_outcome_unconfirmed",
-                        "prompt_sent_at": booking["session_outcome_prompt_sent_at"],
-                    },
+                    metadata=audit_metadata,
                 )
                 flagged += 1
         return flagged
