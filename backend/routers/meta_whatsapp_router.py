@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, Iterable, Optional, Tuple
 
@@ -328,7 +329,9 @@ async def _handle_therapist_booking_decision(
             return "FCA could not find this appointment under your therapist profile."
         if booking_doc.get("status") != "confirmed":
             return f"This appointment is already marked {booking_doc.get('status') or 'updated'}. No further change was made."
-        if parse_iso(booking_doc["ends_at"]) > __import__("datetime").datetime.now(__import__("datetime").timezone.utc):
+        if not booking_doc.get("ends_at"):
+            return "FCA cannot verify the scheduled end time for this appointment. Please contact administration."
+        if parse_iso(booking_doc["ends_at"]) > datetime.now(timezone.utc):
             return "This appointment has not ended yet. Please submit its outcome after the session."
         target_status = outcome_match.group(1).lower()
         updated, error = await BookingService.update_booking_status(
