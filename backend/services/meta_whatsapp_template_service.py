@@ -38,6 +38,7 @@ TEMPLATES = {
     "followup_booking": "fca_followup_booking",
     "payment_reminder": "fca_payment_reminder",
     "payment_received": "fca_payment_received",
+    "session_outcome_prompt": os.environ.get("WHATSAPP_SESSION_OUTCOME_TEMPLATE_NAME", "fca_session_outcome_prompt"),
 }
 
 
@@ -130,6 +131,17 @@ class MetaWhatsAppTemplateService:
                     "type": "button", "sub_type": "quick_reply", "index": "0",
                     "parameters": [{"type": "payload", "payload": f"FCA_RESCHEDULE:{booking_id}:{variables_request_id}"}],
                 })
+            elif event == "session_outcome_prompt" and booking_id:
+                for index, outcome in enumerate(("COMPLETED", "NO_SHOW")):
+                    payload["template"]["components"].append({
+                        "type": "button",
+                        "sub_type": "quick_reply",
+                        "index": str(index),
+                        "parameters": [{
+                            "type": "payload",
+                            "payload": f"FCA_SESSION_OUTCOME:{outcome}:{booking_id}",
+                        }],
+                    })
             url = f"{WHATSAPP_API_URL}/{WHATSAPP_PHONE_NUMBER_ID}/messages"
 
             def _post():
