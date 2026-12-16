@@ -16,6 +16,10 @@ services:
         sync: false
       - key: DB_NAME
         value: foundations_db
+      - key: SETMORE_REFRESH_TOKEN
+        sync: false
+      - key: SETMORE_STATUS_SYNC_V2
+        value: "false"
       - key: WHATSAPP_PHONE_NUMBER_ID
         sync: false
       - key: WHATSAPP_ACCESS_TOKEN
