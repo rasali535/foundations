@@ -44,7 +44,7 @@ async def _booking(db, **overrides):
 async def test_admin_can_amend_booking_type_and_audit_change(old_type, new_type):
     client = AsyncMongoMockClient()
     db = client["booking_amendment"]
-    await _booking(db, session_type=old_type, participants=[{"client_id": "client-1"}])
+    await _booking(db, session_type=old_type, participants=[{"client_id": "client-1", "name": "Test Client"}])
     user = {"user_id": "admin-1", "name": "Booking Admin", "role": "admin"}
 
     updated = await amend_booking_type(
