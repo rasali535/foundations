@@ -23,6 +23,9 @@ async def main():
         queued_outcomes = await BookingOutcomeAutomation.enqueue_due_prompts(db)
         if queued_outcomes:
             print(f'BOOKING_OUTCOMES queued={queued_outcomes}')
+        flagged_outcomes = await BookingOutcomeAutomation.flag_unresolved_outcomes(db)
+        if flagged_outcomes:
+            print(f'BOOKING_OUTCOMES followup_required={flagged_outcomes}')
         await WhatsAppReminderDispatcher.dispatch_due(db)
     finally:
         client.close()
