@@ -10,11 +10,15 @@ load_dotenv(Path(__file__).parent / '.env')
 
 async def main():
     from services.notification_outbox import NotificationOutbox
+    from services.booking_outcome_automation import BookingOutcomeAutomation
     from services.whatsapp_reminder_dispatcher import WhatsAppReminderDispatcher
     client = AsyncIOMotorClient(os.environ['MONGO_URL'], serverSelectionTimeoutMS=10000)
     try:
         db = client[os.environ.get('DB_NAME', 'foundations_db')]
         await NotificationOutbox.indexes(db)
+        queued_outcomes = await BookingOutcomeAutomation.enqueue_due_prompts(db)
+        if queued_outcomes:
+            print(f'BOOKING_OUTCOMES queued={queued_outcomes}')
         await WhatsAppReminderDispatcher.dispatch_due(db)
     finally:
         client.close()
