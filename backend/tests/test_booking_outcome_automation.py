@@ -149,3 +149,23 @@ async def test_whatsapp_outcome_button_rejects_wrong_therapist():
 
     assert "under your therapist profile" in reply
     assert booking["status"] == "confirmed"
+
+
+
+@pytest.mark.asyncio
+async def test_unanswered_outcome_prompt_is_flagged_after_24_hours_once():
+    db = AsyncMongoMockClient()["booking_outcomes"]
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    await db.bookings.insert_one({
+        "id": "booking-12345678", "client_id": "client-1",
+        "status": "confirmed",
+        "session_outcome_prompt_sent_at": (now - timedelta(hours=25)).isoformat(),
+    })
+
+    assert await BookingOutcomeAutomation.flag_unresolved_outcomes(db, now=now) == 1
+    assert await BookingOutcomeAutomation.flag_unresolved_outcomes(db, now=now) == 0
+    booking = await db.bookings.find_one({"id": "booking-12345678"})
+    assert booking["status"] == "confirmed"
+    assert booking["session_outcome_followup_required"] is True
+    audit = await db.crm_activity_log.find_one({"booking_id": "booking-12345678"})
+    assert audit["action"] == "booking_outcome_followup_required"
