@@ -895,7 +895,7 @@ const AdminBookings = () => {
                 <textarea required minLength={3} maxLength={500} value={amendForm.reason} onChange={(e) => setAmendForm({ ...amendForm, reason: e.target.value })} placeholder="e.g. Client requested that their partner attend" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs min-h-20" />
               </div>
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
-                This changes the booking type only. Existing participants and appointment time are preserved. Setmore-linked bookings and issued/paid invoices must be resolved before amendment. Confirm participant details and any price or duration change separately.
+                Foundations manages the booking type and corporate billing. Setmore is used only for the appointment date and time; this amendment will not change the Setmore appointment or reserved time. Existing participants are preserved. Issued or paid invoices must be resolved before amendment. Confirm participant details separately if the attendee list needs to change.
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button type="button" onClick={() => setAmendModalOpen(false)} className="px-4 py-2 border border-slate-200 text-slate-600 text-xs font-semibold rounded-lg">Cancel</button>
