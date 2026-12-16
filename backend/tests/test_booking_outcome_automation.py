@@ -1,6 +1,4 @@
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
-
 import pytest
 from mongomock_motor import AsyncMongoMockClient
 
@@ -29,7 +27,7 @@ async def test_outcome_prompt_waits_15_minutes_and_never_changes_status():
 
     now += timedelta(seconds=1)
     assert await BookingOutcomeAutomation.enqueue_due_prompts(db, now=now) == 1
-    assert await BookingOutcomeAutomation.enqueue_due_prompts(db, now=now) == 1
+    assert await BookingOutcomeAutomation.enqueue_due_prompts(db, now=now) == 0
     assert await db.notification_outbox.count_documents({}) == 1
     booking = await db.bookings.find_one({"id": "booking-12345678"})
     assert booking["status"] == "confirmed"
