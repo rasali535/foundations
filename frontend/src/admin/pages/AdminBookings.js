@@ -477,6 +477,11 @@ const AdminBookings = () => {
                             {booking.assignment_status === 'declined' && 'Declined · reassignment required'}
                           </div>
                         )}
+                        {booking.session_outcome_followup_required && user?.role !== 'therapist' && (
+                          <div className="mt-1 text-[9px] font-bold text-amber-700">
+                            Outcome follow-up required
+                          </div>
+                        )}
                         {booking.status === 'late_cancelled_billable' && booking.hours_before_session != null && (
                           <div className="mt-0.5 text-[9px] text-orange-600 font-semibold">
                             {booking.hours_before_session.toFixed(1)}h before session
