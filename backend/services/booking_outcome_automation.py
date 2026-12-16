@@ -3,7 +3,7 @@
 Elapsed appointments are never auto-marked completed/no-show. The service queues
 an idempotent therapist prompt once the session has ended for at least 15 minutes.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 
 from services.notification_outbox import NotificationOutbox, utc_datetime, utc_now
 
@@ -54,6 +54,9 @@ class BookingOutcomeAutomation:
                 continue
 
             event_key = f"session-outcome:{booking['id']}:{end_at.isoformat()}"
+            existing = await db.notification_outbox.find_one({"event_key": event_key}, {"_id": 1})
+            if existing:
+                continue
             await NotificationOutbox.enqueue(
                 db,
                 event_key,
