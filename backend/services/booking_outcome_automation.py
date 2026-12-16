@@ -1,0 +1,71 @@
+"""Post-session outcome prompting and reconciliation.
+
+Elapsed appointments are never auto-marked completed/no-show. The service queues
+an idempotent therapist prompt once the session has ended for at least 15 minutes.
+"""
+from datetime import datetime, timedelta, timezone
+
+from services.notification_outbox import NotificationOutbox, utc_datetime, utc_now
+
+
+class BookingOutcomeAutomation:
+    PROMPT_DELAY_MINUTES = 15
+
+    @staticmethod
+    async def enqueue_due_prompts(db, now=None):
+        current = now or utc_now()
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        current = current.astimezone(timezone.utc)
+        queued = 0
+
+        # Parse each timestamp in Python: historical bookings may contain ISO
+        # timestamps with different offsets, whose lexical ordering is unsafe.
+        async for booking in db.bookings.find(
+            {"status": "confirmed", "therapist_id": {"$exists": True, "$nin": [None, ""]}},
+            {"_id": 0, "id": 1, "client_id": 1, "therapist_id": 1, "ends_at": 1,
+             "session_outcome_prompt_sent_at": 1, "session_outcome_followup_required": 1},
+        ):
+            if booking.get("session_outcome_prompt_sent_at"):
+                continue
+            if not booking.get("id") or not booking.get("ends_at"):
+                continue
+            try:
+                end_at = utc_datetime(booking["ends_at"])
+            except (TypeError, ValueError):
+                continue
+            due_at = end_at + timedelta(minutes=BookingOutcomeAutomation.PROMPT_DELAY_MINUTES)
+            if due_at > current:
+                continue
+
+            therapist = await db.therapists.find_one(
+                {"id": booking["therapist_id"], "active": {"$ne": False}},
+                {"_id": 0, "id": 1, "whatsapp_phone": 1, "whatsapp_notifications_enabled": 1},
+            )
+            if not therapist or not therapist.get("whatsapp_notifications_enabled") or not therapist.get("whatsapp_phone"):
+                await db.bookings.update_one(
+                    {"id": booking["id"], "status": "confirmed", "session_outcome_prompt_sent_at": {"$exists": False}},
+                    {"$set": {
+                        "session_outcome_followup_required": True,
+                        "session_outcome_followup_reason": "therapist_whatsapp_unavailable",
+                        "session_outcome_followup_checked_at": current.isoformat(),
+                    }},
+                )
+                continue
+
+            event_key = f"session-outcome:{booking['id']}:{end_at.isoformat()}"
+            await NotificationOutbox.enqueue(
+                db,
+                event_key,
+                "therapist_outcome",
+                {
+                    "booking_id": booking["id"],
+                    "client_id": booking.get("client_id"),
+                    "therapist_id": booking["therapist_id"],
+                    "ends_at": booking["ends_at"],
+                },
+                due_at=due_at.isoformat(),
+            )
+            queued += 1
+
+        return queued
