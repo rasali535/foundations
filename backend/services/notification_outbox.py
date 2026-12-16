@@ -107,6 +107,37 @@ class NotificationOutbox:
                 return 'cancelled', None, None
             result = await MetaWhatsAppTemplateService.send(db, phone=client.get('phone'),
                 event='intake_received', variables={'client_name': client.get('first_name') or 'Client'}, client_id=p['client_id'])
+        elif job['kind'] == 'therapist_outcome':
+            booking = await db.bookings.find_one({'id': p['booking_id']}, {'_id': 0})
+            if not booking or booking.get('status') != 'confirmed':
+                return 'cancelled', None, None
+            if booking.get('therapist_id') != p.get('therapist_id') or booking.get('ends_at') != p.get('ends_at'):
+                return 'cancelled', None, None
+            if utc_datetime(booking['ends_at']) > utc_now() - timedelta(minutes=15):
+                return 'cancelled', None, None
+            therapist = await db.therapists.find_one({'id': p['therapist_id'], 'active': {'$ne': False}}, {'_id': 0})
+            client = await db.crm_clients.find_one({'id': booking['client_id']}, {'_id': 0})
+            if not therapist or not therapist.get('whatsapp_notifications_enabled') or not therapist.get('whatsapp_phone') or not client:
+                return 'cancelled', None, None
+            local = utc_datetime(booking['ends_at']).astimezone(ZoneInfo('Africa/Gaborone'))
+            result = await MetaWhatsAppTemplateService.send(
+                db,
+                phone=therapist.get('whatsapp_phone'),
+                event='session_outcome_prompt',
+                variables={
+                    'therapist_name': therapist.get('name') or 'Therapist',
+                    'client_name': client.get('first_name') or 'Client',
+                    'appointment_date': local.strftime('%a %d %b %Y'),
+                    'appointment_time': local.strftime('%H:%M CAT'),
+                },
+                client_id=booking['client_id'],
+                booking_id=booking['id'],
+            )
+            if result.status == 'sent':
+                await db.bookings.update_one(
+                    {'id': booking['id'], 'status': 'confirmed', 'ends_at': p['ends_at']},
+                    {'$set': {'session_outcome_prompt_sent_at': utc_now().isoformat()}},
+                )
         else:
             booking = await db.bookings.find_one({'id': p['booking_id']}, {'_id': 0})
             if not booking or booking.get('status') not in ('pending', 'confirmed'):
