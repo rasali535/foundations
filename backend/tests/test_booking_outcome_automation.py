@@ -169,3 +169,21 @@ async def test_unanswered_outcome_prompt_is_flagged_after_24_hours_once():
     assert booking["session_outcome_followup_required"] is True
     audit = await db.crm_activity_log.find_one({"booking_id": "booking-12345678"})
     assert audit["action"] == "booking_outcome_followup_required"
+
+
+
+@pytest.mark.asyncio
+async def test_session_without_delivered_prompt_is_flagged_after_24_hours():
+    db = AsyncMongoMockClient()["booking_outcomes"]
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    await db.bookings.insert_one({
+        "id": "booking-no-prompt", "client_id": "client-1",
+        "status": "confirmed",
+        "ends_at": (now - timedelta(hours=25)).isoformat(),
+    })
+
+    assert await BookingOutcomeAutomation.flag_unresolved_outcomes(db, now=now) == 1
+    booking = await db.bookings.find_one({"id": "booking-no-prompt"})
+    assert booking["status"] == "confirmed"
+    assert booking["session_outcome_followup_required"] is True
+    assert booking["session_outcome_followup_reason"] == "therapist_outcome_prompt_not_delivered"
