@@ -94,3 +94,58 @@ async def test_outcome_reply_is_limited_to_assigned_therapist_and_records_status
     assert booking.status == "completed"
     audit = await db.crm_activity_log.find_one({"booking_id": "booking-12345678"})
     assert audit["action"] == "booking_completed"
+
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_outcome_button_updates_only_assigned_therapist_booking():
+    from routers.meta_whatsapp_router import _handle_therapist_booking_decision
+
+    db = AsyncMongoMockClient()["booking_outcomes"]
+    end = datetime.now(timezone.utc) - timedelta(minutes=20)
+    await db.therapists.insert_one({
+        "id": "therapist-123", "name": "Test Therapist", "active": True,
+        "whatsapp_phone": "+26771234567",
+    })
+    await db.bookings.insert_one({
+        "id": "booking-12345678", "client_id": "client-1",
+        "therapist_id": "therapist-123", "status": "confirmed",
+        "session_type": "individual", "session_mode": "in_person",
+        "starts_at": (end - timedelta(hours=1)).isoformat(), "ends_at": end.isoformat(),
+    })
+
+    reply = await _handle_therapist_booking_decision(
+        db, "+26771234567", "FCA_SESSION_OUTCOME:NO_SHOW:booking-12345678"
+    )
+    booking = await db.bookings.find_one({"id": "booking-12345678"})
+
+    assert "no-show" in reply
+    assert booking["status"] == "no_show"
+    audit = await db.crm_activity_log.find_one({"booking_id": "booking-12345678"})
+    assert audit["actor_user_id"] == "whatsapp:therapist-123"
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_outcome_button_rejects_wrong_therapist():
+    from routers.meta_whatsapp_router import _handle_therapist_booking_decision
+
+    db = AsyncMongoMockClient()["booking_outcomes"]
+    end = datetime.now(timezone.utc) - timedelta(minutes=20)
+    await db.therapists.insert_one({
+        "id": "therapist-other", "name": "Other Therapist", "active": True,
+        "whatsapp_phone": "+26771999999",
+    })
+    await db.bookings.insert_one({
+        "id": "booking-12345678", "client_id": "client-1",
+        "therapist_id": "therapist-123", "status": "confirmed",
+        "session_type": "individual", "session_mode": "in_person",
+        "starts_at": (end - timedelta(hours=1)).isoformat(), "ends_at": end.isoformat(),
+    })
+
+    reply = await _handle_therapist_booking_decision(
+        db, "+26771999999", "FCA_SESSION_OUTCOME:COMPLETED:booking-12345678"
+    )
+    booking = await db.bookings.find_one({"id": "booking-12345678"})
+
+    assert "under your therapist profile" in reply
+    assert booking["status"] == "confirmed"
