@@ -5,6 +5,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from services.notification_outbox import NotificationOutbox, utc_datetime, utc_now
+from services.booking_outcome_automation import BookingOutcomeAutomation
 
 CAT_TZ = ZoneInfo('Africa/Gaborone')
 POLL_SECONDS = int(os.environ.get('WHATSAPP_REMINDER_POLL_SECONDS', '60'))
@@ -64,6 +65,8 @@ class WhatsAppReminderDispatcher:
     async def run_forever(db):
         while True:
             try:
+                await BookingOutcomeAutomation.enqueue_due_prompts(db)
+                await BookingOutcomeAutomation.flag_unresolved_outcomes(db)
                 await WhatsAppReminderDispatcher.dispatch_due(db)
             except asyncio.CancelledError:
                 raise
