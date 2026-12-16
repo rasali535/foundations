@@ -16,7 +16,7 @@ from services.aliana_conversation_service import AlianaConversationService
 from services.booking_service import BookingService, parse_iso
 from services.therapist_service import TherapistService
 from services.scheduling_service import SchedulingService
-from models import now_iso
+from models import BookingStatusUpdateRequest, now_iso
 
 
 meta_whatsapp_router = APIRouter(prefix="/whatsapp/meta", tags=["WhatsApp Meta"])
@@ -291,11 +291,12 @@ async def _handle_therapist_booking_decision(
 ) -> Optional[str]:
     match = re.fullmatch(r"FCA_BOOKING_(ACCEPT|DECLINE):([A-Za-z0-9-]{8,128})", payload or "")
     reschedule_match = re.fullmatch(r"RESCHEDULE\s+([A-Za-z0-9-]{8,128})", payload or "", re.IGNORECASE)
-    if not match and not reschedule_match:
+    outcome_match = re.fullmatch(r"FCA_SESSION_OUTCOME:(COMPLETED|NO_SHOW):([A-Za-z0-9-]{8,128})", payload or "")
+    if not match and not reschedule_match and not outcome_match:
         return None
 
-    decision = "reschedule" if reschedule_match else ("accept" if match.group(1) == "ACCEPT" else "decline")
-    booking_id = reschedule_match.group(1) if reschedule_match else match.group(2)
+    decision = "reschedule" if reschedule_match else ("outcome" if outcome_match else ("accept" if match.group(1) == "ACCEPT" else "decline"))
+    booking_id = reschedule_match.group(1) if reschedule_match else (outcome_match.group(2) if outcome_match else match.group(2))
 
     therapist = None
     therapist_rows = await db.therapists.find(
@@ -317,6 +318,30 @@ async def _handle_therapist_booking_decision(
         from services.client_reschedule_service import ClientRescheduleService
         booking, error = await ClientRescheduleService.request(db, booking_id, therapist["id"])
         return f"Could not request rescheduling: {error}" if error else "The client reschedule request has been queued for WhatsApp delivery."
+
+    if outcome_match:
+        booking_doc = await db.bookings.find_one(
+            {"id": booking_id, "therapist_id": therapist["id"]},
+            {"_id": 0, "status": 1, "ends_at": 1},
+        )
+        if not booking_doc:
+            return "FCA could not find this appointment under your therapist profile."
+        if booking_doc.get("status") != "confirmed":
+            return f"This appointment is already marked {booking_doc.get('status') or 'updated'}. No further change was made."
+        if parse_iso(booking_doc["ends_at"]) > __import__("datetime").datetime.now(__import__("datetime").timezone.utc):
+            return "This appointment has not ended yet. Please submit its outcome after the session."
+        target_status = outcome_match.group(1).lower()
+        updated, error = await BookingService.update_booking_status(
+            db,
+            booking_id=booking_id,
+            request=BookingStatusUpdateRequest(status=target_status, send_notifications=False),
+            actor_id=f"whatsapp:{therapist['id']}",
+            actor_name=therapist.get("name") or "Therapist",
+        )
+        if error or not updated:
+            return f"FCA could not record this outcome: {error or 'please contact administration.'}"
+        label = "completed" if target_status == "completed" else "no-show"
+        return f"Thank you. This appointment has been recorded as {label}. ✅"
 
     booking, error = await BookingService.therapist_decision(
         db,
