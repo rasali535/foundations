@@ -120,6 +120,7 @@ async def private_client_statement(
         "selected_clients": [names.get(pid, "Selected client") for pid in patient_ids], "events": events,
         "totals": {"invoiced": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice"),
             "payments": sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
+            "outstanding": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice") - sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
             "billable_no_shows": sum(1 for e in events if e["description"] == "No-show session" and e["billing_status"] == "Billable")}}
 
 @invoice_router.post("/invoices", status_code=status.HTTP_201_CREATED)
