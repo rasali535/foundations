@@ -49,7 +49,8 @@ def require_hr_user(request: Request) -> Dict[str, Any]:
 @invoice_router.get("/invoices/preview", response_model=InvoicePreviewResponse)
 async def preview_invoice(
     request: Request,
-    organisation_id: str = Query(..., description="ID of organisation to bill"),
+    organisation_id: Optional[str] = Query(None, description="ID of organisation to bill"),
+    client_id: Optional[str] = Query(None, description="CRM payer ID for a private invoice"),
     billing_period_start: str = Query(..., description="YYYY-MM-DD"),
     billing_period_end: str = Query(..., description="YYYY-MM-DD"),
     user: Dict = Depends(require_admin)
@@ -58,9 +59,11 @@ async def preview_invoice(
     Live preview of completed uninvoiced sessions for an organisation.
     """
     db = get_db(request)
-    return await BillingService.preview_invoice(
-        db, organisation_id, billing_period_start, billing_period_end
-    )
+    if client_id and not organisation_id:
+        return await BillingService.preview_private_invoice(db, client_id, billing_period_start, billing_period_end)
+    if organisation_id and not client_id:
+        return await BillingService.preview_invoice(db, organisation_id, billing_period_start, billing_period_end)
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide exactly one of organisation_id or client_id.")
 
 @invoice_router.post("/invoices", status_code=status.HTTP_201_CREATED)
 async def create_draft_invoice(
@@ -72,21 +75,23 @@ async def create_draft_invoice(
     Generate draft corporate invoice from completed uninvoiced sessions.
     """
     db = get_db(request)
-    invoice, items = await BillingService.create_draft_invoice(
-        db=db,
-        organisation_id=payload.organisation_id,
-        start_date=payload.billing_period_start,
-        end_date=payload.billing_period_end,
-        due_date=payload.due_date,
-        purchase_order_reference=payload.purchase_order_reference,
-        billing_contact_name=payload.billing_contact_name,
-        billing_email=payload.billing_email,
-        billing_phone=payload.billing_phone,
-        billing_address=payload.billing_address,
-        invoice_notes=payload.invoice_notes,
-        actor_user_id=user.get("user_id"),
-        actor_name=user.get("name")
-    )
+    if payload.client_id and not payload.organisation_id:
+        invoice, items = await BillingService.create_private_draft_invoice(
+            db=db, client_id=payload.client_id, start_date=payload.billing_period_start,
+            end_date=payload.billing_period_end, due_date=payload.due_date,
+            invoice_notes=payload.invoice_notes, actor_user_id=user.get("user_id"), actor_name=user.get("name")
+        )
+    elif payload.organisation_id and not payload.client_id:
+        invoice, items = await BillingService.create_draft_invoice(
+            db=db, organisation_id=payload.organisation_id, start_date=payload.billing_period_start,
+            end_date=payload.billing_period_end, due_date=payload.due_date,
+            purchase_order_reference=payload.purchase_order_reference,
+            billing_contact_name=payload.billing_contact_name, billing_email=payload.billing_email,
+            billing_phone=payload.billing_phone, billing_address=payload.billing_address,
+            invoice_notes=payload.invoice_notes, actor_user_id=user.get("user_id"), actor_name=user.get("name")
+        )
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide exactly one of organisation_id or client_id.")
     return {
         "invoice": invoice.model_dump(),
         "items": [it.model_dump() for it in items]
@@ -96,6 +101,7 @@ async def create_draft_invoice(
 async def list_invoices(
     request: Request,
     organisation_id: Optional[str] = Query(None),
+    client_id: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
     search: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
@@ -110,6 +116,8 @@ async def list_invoices(
     query: Dict[str, Any] = {}
     if organisation_id:
         query["organisation_id"] = organisation_id
+    if client_id:
+        query["client_id"] = client_id
     if status_filter and status_filter.lower() != "all":
         query["status"] = status_filter.lower()
     if start_date:
@@ -119,7 +127,8 @@ async def list_invoices(
     if search:
         query["$or"] = [
             {"invoice_number": {"$regex": search, "$options": "i"}},
-            {"organisation_name": {"$regex": search, "$options": "i"}}
+            {"organisation_name": {"$regex": search, "$options": "i"}},
+            {"bill_to_details.name": {"$regex": search, "$options": "i"}}
         ]
 
     docs = await db.invoices.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
