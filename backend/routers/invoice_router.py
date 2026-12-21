@@ -1,5 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, Request, status, Query, Response
 from typing import List, Dict, Any, Optional
+from datetime import datetime, timezone
+from uuid import uuid4
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from models import (
@@ -7,7 +9,8 @@ from models import (
     InvoiceItem,
     InvoicePreviewResponse,
     InvoiceCreateRequest,
-    InvoiceCancelRequest
+    InvoiceCancelRequest,
+    SESSION_RATES
 )
 from services.billing_service import BillingService
 from services.audit_service import AuditService
@@ -53,6 +56,7 @@ async def preview_invoice(
     client_id: Optional[str] = Query(None, description="CRM payer ID for a private invoice"),
     billing_period_start: str = Query(..., description="YYYY-MM-DD"),
     billing_period_end: str = Query(..., description="YYYY-MM-DD"),
+    included_client_ids: Optional[List[str]] = Query(None),
     user: Dict = Depends(require_admin)
 ):
     """
@@ -60,10 +64,158 @@ async def preview_invoice(
     """
     db = get_db(request)
     if client_id and not organisation_id:
-        return await BillingService.preview_private_invoice(db, client_id, billing_period_start, billing_period_end)
+        return await BillingService.preview_private_invoice(db, client_id, billing_period_start, billing_period_end, included_client_ids)
     if organisation_id and not client_id:
         return await BillingService.preview_invoice(db, organisation_id, billing_period_start, billing_period_end)
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide exactly one of organisation_id or client_id.")
+
+@invoice_router.post("/invoices/private-session-payment")
+async def record_private_session_payment(
+    request: Request,
+    payload: Dict[str, Any],
+    user: Dict = Depends(require_admin)
+):
+    """Record a negotiated session fee and full or partial payment for a private payer."""
+    db = get_db(request)
+    payer_id = str(payload.get("payer_client_id") or "").strip()
+    booking_id = str(payload.get("booking_id") or "").strip()
+    if not payer_id or not booking_id:
+        raise HTTPException(status_code=400, detail="payer_client_id and booking_id are required")
+    booking = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
+    if not booking:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if booking.get("organisation_id"):
+        raise HTTPException(status_code=400, detail="Corporate-attributed sessions cannot be reconciled as private")
+    explicit_payer = booking.get("payer_client_id") or booking.get("guardian_client_id")
+    patient = await db.crm_clients.find_one({"id": booking.get("client_id")}, {"_id": 0, "billing_client_id": 1, "primary_guardian_id": 1})
+    resolved_payer = explicit_payer or (patient or {}).get("billing_client_id") or (patient or {}).get("primary_guardian_id") or booking.get("client_id")
+    if resolved_payer != payer_id:
+        raise HTTPException(status_code=403, detail="This session is not linked to the selected private payer")
+    if booking.get("status") == "no_show" and booking.get("cancellation_billing_status") != "billable":
+        raise HTTPException(status_code=400, detail="This no-show is not marked billable")
+    try:
+        negotiated_rate = round(float(payload.get("negotiated_rate")), 2)
+        if negotiated_rate < 0:
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="A valid non-negative negotiated_rate is required")
+    previous = await db.private_session_payments.find(
+        {"payer_client_id": payer_id, "booking_id": booking_id}, {"_id": 0}
+    ).to_list(1000)
+    already_paid = sum(float(p.get("amount_paid") or 0) for p in previous)
+    remaining = max(0.0, round(negotiated_rate - already_paid, 2))
+    mark_paid = bool(payload.get("mark_paid"))
+    if mark_paid:
+        amount = remaining
+    else:
+        try:
+            amount = round(float(payload.get("amount_paid")), 2)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Enter an amount paid or choose mark paid")
+    if amount <= 0 or amount > remaining:
+        raise HTTPException(status_code=400, detail=f"Payment must be greater than zero and no more than the remaining balance ({remaining:.2f})")
+    now = datetime.now(timezone.utc).isoformat()
+    payment = {
+        "id": str(uuid4()), "payer_client_id": payer_id, "booking_id": booking_id,
+        "patient_client_id": booking.get("client_id"), "negotiated_rate": negotiated_rate,
+        "amount_paid": amount, "payment_date": str(payload.get("payment_date") or now[:10]),
+        "reference": str(payload.get("reference") or "").strip() or None,
+        "notes": str(payload.get("notes") or "").strip() or None,
+        "recorded_by": user.get("user_id"), "created_at": now
+    }
+    await db.private_session_payments.insert_one(payment)
+    new_paid = round(already_paid + amount, 2)
+    await AuditService.log_activity(
+        db=db, action="private_session_payment_recorded",
+        actor_user_id=user.get("user_id"), actor_name=user.get("name"),
+        metadata={"payer_client_id": payer_id, "booking_id": booking_id, "amount_paid": amount,
+                  "negotiated_rate": negotiated_rate, "fully_paid": new_paid >= negotiated_rate}
+    )
+    return {"success": True, "payment": {k: v for k, v in payment.items() if k != "_id"},
+            "total_paid": new_paid, "negotiated_rate": negotiated_rate,
+            "balance": max(0.0, round(negotiated_rate - new_paid, 2)),
+            "status": "paid" if new_paid >= negotiated_rate else "partially_paid"}
+
+@invoice_router.get("/invoices/private-statement")
+async def private_client_statement(
+    request: Request,
+    client_id: str = Query(...),
+    included_client_ids: List[str] = Query(...),
+    billing_period_start: str = Query(...),
+    billing_period_end: str = Query(...),
+    user: Dict = Depends(require_admin)
+):
+    """Account activity statement for one private payer and explicitly selected patient profiles."""
+    db = get_db(request)
+    payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0, "first_name": 1, "last_name": 1})
+    if not payer:
+        raise HTTPException(status_code=404, detail="Private billing payer not found")
+    patient_ids = list(set(included_client_ids) | {client_id})
+    patients = await db.crm_clients.find({"id": {"$in": patient_ids}}, {"_id": 0, "id": 1, "first_name": 1, "last_name": 1}).to_list(1000)
+    names = {p["id"]: " ".join(x for x in [p.get("first_name"), p.get("last_name")] if x).strip() for p in patients}
+    bookings = await db.bookings.find({
+        "client_id": {"$in": patient_ids},
+        "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}],
+        "starts_at": {"$gte": billing_period_start, "$lte": billing_period_end + "T23:59:59"}
+    }, {"_id": 0}).to_list(10000)
+    labels = {"completed": "Completed session", "no_show": "No-show session", "cancelled": "Cancelled appointment",
+              "late_cancelled_billable": "Late cancellation", "rescheduled": "Rescheduled appointment",
+              "confirmed": "Scheduled session", "pending": "Pending appointment"}
+    payment_rows = await db.private_session_payments.find(
+        {"payer_client_id": client_id, "booking_id": {"$in": [b.get("id") for b in bookings if b.get("id")]}},
+        {"_id": 0}
+    ).to_list(50000)
+    payments_by_booking = {}
+    for payment in payment_rows:
+        payments_by_booking.setdefault(payment.get("booking_id"), []).append(payment)
+    events = []
+    for b in bookings:
+        if b.get("payer_client_id") and b["payer_client_id"] != client_id:
+            continue
+        state = b.get("status", "unknown")
+        billable = state in {"completed", "late_cancelled_billable"} or (state == "no_show" and b.get("cancellation_billing_status") == "billable")
+        session_payments = payments_by_booking.get(b.get("id"), [])
+        session_type = str(b.get("session_type") or "individual").lower()
+        hours = BillingService._billable_hour_counts([b]).get(BillingService._normalise_session_type(session_type), 1)
+        standard_rate = float(SESSION_RATES.get(BillingService._normalise_session_type(session_type), SESSION_RATES.get("individual", 0))) * hours
+        agreed_rate = float(session_payments[-1].get("negotiated_rate")) if session_payments else float(b.get("negotiated_rate") or standard_rate)
+        paid_amount = round(sum(float(p.get("amount_paid") or 0) for p in session_payments), 2)
+        session_balance = max(0.0, round(agreed_rate - paid_amount, 2)) if agreed_rate else None
+        events.append({"date": str(b.get("starts_at") or "")[:10], "type": "session",
+            "booking_id": b.get("id"), "description": labels.get(state, state.replace("_", " ").title()), "client": names.get(b.get("client_id"), "Selected client"),
+            "session_type": b.get("session_type"), "status": state,
+            "billing_status": "Billable" if billable else "Not billed", "amount": agreed_rate if agreed_rate else None,
+            "negotiated_rate": agreed_rate if agreed_rate else None, "amount_paid": paid_amount,
+            "balance": session_balance, "payment_status": ("Paid" if session_balance == 0 else "Partially paid" if paid_amount else "Unpaid") if agreed_rate else "Not reconciled",
+            "notes": b.get("cancellation_reason") if state in {"cancelled", "late_cancelled_billable", "no_show"} else None})
+        for payment in session_payments:
+            events.append({"date": payment.get("payment_date") or "", "type": "payment",
+                "booking_id": b.get("id"), "description": f"Session payment — {labels.get(state, state)}",
+                "client": names.get(b.get("client_id"), "Selected client"), "status": "paid",
+                "billing_status": payment.get("reference") or "Payment received",
+                "amount": -float(payment.get("amount_paid") or 0), "notes": payment.get("notes")})
+    invoices = await db.invoices.find({"client_id": client_id, "payer_type": "private_client",
+        "billing_period_start": {"$lte": billing_period_end}, "billing_period_end": {"$gte": billing_period_start},
+        "status": {"$ne": "cancelled"}}, {"_id": 0}).to_list(1000)
+    for inv in invoices:
+        events.append({"date": str(inv.get("created_at") or inv.get("billing_period_end") or "")[:10],
+            "type": "invoice", "description": f"Invoice {inv.get('invoice_number', '')}", "client": "Account",
+            "status": inv.get("status"), "billing_status": str(inv.get("status", "")).title(),
+            "amount": float(inv.get("total") or 0), "notes": None})
+        if inv.get("paid_at") or inv.get("status") == "paid":
+            events.append({"date": str(inv.get("paid_at") or "")[:10], "type": "payment",
+                "description": f"Payment received — {inv.get('invoice_number', '')}", "client": "Account",
+                "status": "paid", "billing_status": "Payment", "amount": -float(inv.get("total") or 0), "notes": None})
+    events.sort(key=lambda e: (e["date"], e["type"]))
+    return {"payer_name": " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip(),
+        "period_start": billing_period_start, "period_end": billing_period_end,
+        "selected_clients": [names.get(pid, "Selected client") for pid in patient_ids], "events": events,
+        "totals": {"invoiced": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice"),
+            "payments": sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
+            "outstanding": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice") - sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
+            "billable_no_shows": sum(1 for e in events if e["description"] == "No-show session" and e["billing_status"] == "Billable"),
+            "session_charges": round(sum(float(e.get("negotiated_rate") or 0) for e in events if e["type"] == "session" and e["billing_status"] == "Billable"), 2),
+            "session_payments": round(sum(float(e.get("amount") or 0) * -1 for e in events if e["type"] == "payment" and e.get("booking_id")), 2)}}
 
 @invoice_router.post("/invoices", status_code=status.HTTP_201_CREATED)
 async def create_draft_invoice(
@@ -80,7 +232,7 @@ async def create_draft_invoice(
             db=db, client_id=payload.client_id, start_date=payload.billing_period_start,
             end_date=payload.billing_period_end, due_date=payload.due_date,
             invoice_notes=payload.invoice_notes, actor_user_id=user.get("user_id"), actor_name=user.get("name"),
-            custom_rates=payload.custom_rates
+            custom_rates=payload.custom_rates, included_client_ids=payload.included_client_ids
         )
     elif payload.organisation_id and not payload.client_id:
         invoice, items = await BillingService.create_draft_invoice(
