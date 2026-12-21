@@ -143,11 +143,30 @@ class BillingService:
         return eligible_bookings
 
     @staticmethod
+    def _normalise_session_type(value: Any) -> str:
+        """Map legacy singular/plural session labels to the canonical billing categories."""
+        raw = str(value or "individual").strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "individuals": "individual",
+            "individual_session": "individual",
+            "individual_sessions": "individual",
+            "couples": "couple",
+            "couple_session": "couple",
+            "couples_session": "couple",
+            "couple_sessions": "couple",
+            "couples_sessions": "couple",
+            "families": "family",
+            "family_session": "family",
+            "family_sessions": "family",
+        }
+        return aliases.get(raw, raw)
+
+    @staticmethod
     def _billable_hour_counts(bookings: List[Dict[str, Any]]) -> Dict[str, int]:
-        """Round each booking duration up to whole billable hours, grouped by session type."""
+        """Round each booking duration using the 15-minute grace rule, grouped by canonical session type."""
         counts: Dict[str, int] = {}
         for booking in bookings:
-            stype = str(booking.get("session_type", "individual")).lower().strip()
+            stype = BillingService._normalise_session_type(booking.get("session_type", "individual"))
             try:
                 start = datetime.fromisoformat(str(booking["starts_at"]).replace("Z", "+00:00"))
                 end = datetime.fromisoformat(str(booking["ends_at"]).replace("Z", "+00:00"))
