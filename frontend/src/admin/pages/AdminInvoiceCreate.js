@@ -127,14 +127,15 @@ const AdminInvoiceCreate = () => {
     setPreviewLoading(true);
     setPreviewData(null);
     try {
-      const res = await api.get('/invoices/preview', {
-        params: {
-          ...(payerType === 'organisation' ? { organisation_id: organisationId } : { client_id: clientId }),
-          billing_period_start: startDate,
-          billing_period_end: endDate,
-          ...(payerType === 'private_client' ? { included_client_ids: includedClientIds } : {})
-        }
+      const previewParams = new URLSearchParams({
+        ...(payerType === 'organisation' ? { organisation_id: organisationId } : { client_id: clientId }),
+        billing_period_start: startDate,
+        billing_period_end: endDate
       });
+      if (payerType === 'private_client') {
+        [...new Set([clientId, ...includedClientIds])].forEach(id => previewParams.append('included_client_ids', id));
+      }
+      const res = await api.get(`/invoices/preview?${previewParams.toString()}`);
       setPreviewData(res.data);
       setPrivateRateOverrides({});
     } catch (err) {
