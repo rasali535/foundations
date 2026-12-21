@@ -143,7 +143,7 @@ class BillingService:
         return eligible_bookings
 
     @staticmethod
-    async def get_uninvoiced_private_sessions(db: AsyncIOMotorDatabase, payer_client_id: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+    async def get_uninvoiced_private_sessions(db: AsyncIOMotorDatabase, payer_client_id: str, start_date: str, end_date: str, included_client_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Return billable private bookings for one payer; corporate-attributed bookings are never included."""
         payer = await db.crm_clients.find_one({"id": payer_client_id}, {"_id": 0})
         if not payer:
@@ -158,8 +158,16 @@ class BillingService:
                 {"invoice_id": {"$in": active_ids}}, {"booking_id": 1, "_id": 0}
             ).to_list(50000)
             linked_ids = {x.get("booking_id") for x in links if x.get("booking_id")}
+        if included_client_ids is None:
+            linked_patients = await db.crm_clients.find(
+                {"$or": [{"billing_client_id": payer_client_id}, {"primary_guardian_id": payer_client_id}]},
+                {"_id": 0, "id": 1}
+            ).to_list(10000)
+            selected_patient_ids = {payer_client_id} | {p.get("id") for p in linked_patients if p.get("id")}
+        else:
+            selected_patient_ids = set(included_client_ids) | {payer_client_id}
         bookings = await db.bookings.find({
-            "status": {"$in": ["completed", "late_cancelled_billable"]},
+            "status": {"$in": ["completed", "late_cancelled_billable", "no_show"]},
             "$and": [
                 {"$or": [{"payer_type": "private_client"}, {"payer_type": None}, {"payer_type": {"$exists": False}}]},
                 {"$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}]},
@@ -189,16 +197,23 @@ class BillingService:
                 or (patient or {}).get("primary_guardian_id")
                 or booking.get("client_id")
             )
-            if resolved == payer_client_id:
+            is_billable = booking.get("status") in {"completed", "late_cancelled_billable"} or (booking.get("status") == "no_show" and booking.get("cancellation_billing_status") == "billable")
+            explicit_other_payer = booking.get("payer_client_id") and booking.get("payer_client_id") != payer_client_id
+            if (
+                booking.get("client_id") in selected_patient_ids
+                and resolved == payer_client_id
+                and is_billable
+                and not explicit_other_payer
+            ):
                 eligible.append(booking)
         return eligible
 
     @staticmethod
-    async def preview_private_invoice(db: AsyncIOMotorDatabase, client_id: str, start_date: str, end_date: str) -> InvoicePreviewResponse:
+    async def preview_private_invoice(db: AsyncIOMotorDatabase, client_id: str, start_date: str, end_date: str, included_client_ids: Optional[List[str]] = None) -> InvoicePreviewResponse:
         payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0})
         if not payer:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
-        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date)
+        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date, included_client_ids)
         counts = BillingService._billable_hour_counts(sessions)
         items, subtotal, total, total_sessions = BillingService.calculate_totals(counts)
         name = " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip() or "Private Client"
@@ -212,11 +227,12 @@ class BillingService:
     async def create_private_draft_invoice(db: AsyncIOMotorDatabase, client_id: str, start_date: str, end_date: str,
                                            due_date: Optional[str] = None, invoice_notes: Optional[str] = None,
                                            actor_user_id: Optional[str] = None, actor_name: Optional[str] = None,
-                                           custom_rates: Optional[Dict[str, float]] = None) -> Tuple[Invoice, List[InvoiceItem]]:
+                                           custom_rates: Optional[Dict[str, float]] = None,
+                                           included_client_ids: Optional[List[str]] = None) -> Tuple[Invoice, List[InvoiceItem]]:
         payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0})
         if not payer:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
-        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date)
+        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date, included_client_ids)
         if not sessions:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="No eligible uninvoiced private sessions found for this client and billing period.")
