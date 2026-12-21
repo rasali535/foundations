@@ -316,6 +316,7 @@ class BillingService:
         for booking in sessions:
             session_type = BillingService._normalise_session_type(booking.get("session_type", "individual"))
             hours = int(BillingService._billable_hour_counts([booking]).get(session_type, 1) or 1)
+            age_category = None
             if session_type == "individual":
                 patient = patient_by_id.get(booking.get("client_id"), {})
                 is_child = patient.get("is_minor") is True
@@ -328,6 +329,7 @@ class BillingService:
                         is_child = age < 18
                     except (TypeError, ValueError):
                         pass
+                age_category = "Child" if is_child else "Adult"
                 rate_key = "individual_child" if is_child else "individual_adult"
             else:
                 rate_key = session_type
@@ -349,7 +351,7 @@ class BillingService:
                 "hours": hours,
                 "unit_price": rate,
                 "line_total": (Decimal(hours) * rate).quantize(Decimal("0.01")),
-                "age_category": "Child" if rate_key == "individual_child" else "Adult" if rate_key in {"individual", "individual_adult"} else None,
+                "age_category": age_category,
             }
         return details
 
