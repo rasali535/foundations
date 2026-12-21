@@ -220,7 +220,7 @@ class BillingService:
         payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0})
         if not payer:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
-        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date)
+        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date, included_client_ids)
         if not sessions:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="No eligible uninvoiced private sessions found for this client and billing period.")
