@@ -21,6 +21,8 @@ const AdminInvoiceCreate = () => {
   const [payerType, setPayerType] = useState('organisation');
   const [clientId, setClientId] = useState('');
   const [loadingOrgs, setLoadingOrgs] = useState(true);
+  const [loadingPrivateClients, setLoadingPrivateClients] = useState(true);
+  const [privateClientsError, setPrivateClientsError] = useState('');
 
   // Form State
   const [organisationId, setOrganisationId] = useState('');
@@ -45,15 +47,26 @@ const AdminInvoiceCreate = () => {
   const [createError, setCreateError] = useState('');
 
   useEffect(() => {
+    let cancelled = false;
+
     const fetchOrgs = async () => {
       try {
         const res = await api.get('/admin-ops/organisations');
-        setOrganisations(res.data);
-        // The CRM endpoint is paginated (maximum 100 per page). Load every page so
-        // billing contacts later in the directory are not silently missing.
+        if (!cancelled) setOrganisations(Array.isArray(res.data) ? res.data : []);
+      } catch (err) {
+        console.error('Failed to load organisations:', err);
+      } finally {
+        if (!cancelled) setLoadingOrgs(false);
+      }
+    };
+
+    // Load CRM payers independently. A failure in the organisation endpoint
+    // must never prevent private billing contacts from loading.
+    const fetchPrivateClients = async () => {
+      try {
         const firstPage = await api.get('/clients', { params: { page: 1, limit: 100 } });
         const pageData = firstPage.data || {};
-        const clients = [...(pageData.clients || [])];
+        const clients = [...(Array.isArray(pageData.clients) ? pageData.clients : [])];
         const totalPages = Math.max(1, Number(pageData.total_pages || 1));
         if (totalPages > 1) {
           const remainingPages = await Promise.all(
@@ -61,24 +74,35 @@ const AdminInvoiceCreate = () => {
               api.get('/clients', { params: { page: index + 2, limit: 100 } })
             )
           );
-          remainingPages.forEach(response => clients.push(...(response.data?.clients || [])));
+          remainingPages.forEach(response => {
+            if (Array.isArray(response.data?.clients)) clients.push(...response.data.clients);
+          });
         }
-        // A payer must be an adult, non-corporate CRM record. Dependent profiles
-        // are not payer choices; their bookings are rolled up under this payer.
-        setPrivateClients(clients.filter(c =>
-          // Organisation affiliation does not make an adult CRM contact ineligible
-          // to pay privately. Only exclude dependent/minor profiles whose billing
-          // responsibility belongs to another CRM payer.
-          !c.is_minor &&
-          (!c.billing_client_id || c.billing_client_id === c.id)
-        ));
+
+        if (!cancelled) {
+          setPrivateClients(clients.filter(c =>
+            !c.is_minor &&
+            (!c.billing_client_id || c.billing_client_id === c.id)
+          ));
+          setPrivateClientsError('');
+        }
       } catch (err) {
-        console.error('Failed to load organisations:', err);
+        console.error('Failed to load private CRM payers:', err);
+        if (!cancelled) {
+          setPrivateClients([]);
+          setPrivateClientsError(
+            err.response?.data?.detail ||
+            err.message ||
+            'Unable to load CRM payers. Check CRM access and try again.'
+          );
+        }
       } finally {
-        setLoadingOrgs(false);
+        if (!cancelled) setLoadingPrivateClients(false);
       }
     };
+
     fetchOrgs();
+    fetchPrivateClients();
 
     // Default dates: current month
     const now = new Date();
@@ -87,6 +111,8 @@ const AdminInvoiceCreate = () => {
     const lastDay = new Date(year, now.getMonth() + 1, 0).getDate();
     setStartDate(`${year}-${month}-01`);
     setEndDate(`${year}-${month}-${String(lastDay).padStart(2, '0')}`);
+
+    return () => { cancelled = true; };
   }, []);
 
   const handlePreview = async () => {
@@ -239,8 +265,8 @@ const AdminInvoiceCreate = () => {
               disabled={loadingOrgs}
               className="w-full mb-2 px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
             />
-            <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingOrgs} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
-              <option value="">{loadingOrgs ? 'Loading CRM payers...' : '-- Select CRM payer --'}</option>
+            <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingPrivateClients} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
+              <option value="">{loadingPrivateClients ? 'Loading CRM payers...' : '-- Select CRM payer --'}</option>
               {filteredPrivateClients.length === 0 && (
                 <option value="" disabled>
                   {privateClients.length === 0
@@ -252,6 +278,11 @@ const AdminInvoiceCreate = () => {
                 {c.first_name} {c.last_name}{c.client_number ? ` (${c.client_number})` : ''}
               </option>)}
             </select>
+            {privateClientsError && (
+              <p role="alert" className="text-xs text-rose-600 mt-1">
+                Could not load CRM payers: {privateClientsError}
+              </p>
+            )}
             <p className="text-xs text-slate-500 mt-1">One invoice includes eligible sessions for this payer and all linked adult/child CRM patient profiles. The invoice is addressed to the selected payer.</p>
           </div>
 
