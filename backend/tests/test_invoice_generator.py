@@ -157,21 +157,22 @@ async def test_billable_hours_round_up_and_keep_couple_rate():
     bookings = [
         {"session_type": "individual", "starts_at": "2026-10-01T10:00:00+00:00", "ends_at": "2026-10-01T11:30:00+00:00"},
         {"session_type": "couple", "starts_at": "2026-10-01T12:00:00+00:00", "ends_at": "2026-10-01T14:00:00+00:00"},
-        {"session_type": "couple", "starts_at": "2026-10-02T12:00:00+00:00", "ends_at": "2026-10-02T13:01:00+00:00"},
+        {"session_type": "couple", "starts_at": "2026-10-02T12:00:00+00:00", "ends_at": "2026-10-02T14:01:00+00:00"},
+        {"session_type": "couple", "starts_at": "2026-10-03T12:00:00+00:00", "ends_at": "2026-10-03T14:15:00+00:00"},
     ]
     counts = BillingService._billable_hour_counts(bookings)
-    assert counts == {"individual": 2, "couple": 4}
+    assert counts == {"individual": 2, "couple": 7}
     items, subtotal, total, billable_hours = BillingService.calculate_totals(
         counts,
         rates={"individual": Decimal("350.00"), "couple": Decimal("600.00"), "family": Decimal("600.00")},
     )
     item_map = {item.session_type: item for item in items}
-    assert item_map["couple"].quantity == 4
+    assert item_map["couple"].quantity == 7
     assert item_map["couple"].unit_price == 600.0
-    assert item_map["couple"].line_total == 2400.0
+    assert item_map["couple"].line_total == 4200.0
     assert item_map["individual"].line_total == 700.0
-    assert billable_hours == 6
-    assert total == subtotal == Decimal("3100.00")
+    assert billable_hours == 9
+    assert total == subtotal == Decimal("4900.00")
 
 
 @pytest.mark.asyncio
@@ -552,3 +553,25 @@ async def test_status_transitions_and_booking_lock(billing_test_app):
         assert prev_again.status_code == 200
         assert prev_again.json()["total_sessions"] == 1
         assert prev_again.json()["total"] == 600.0
+
+
+
+def test_legacy_session_type_aliases_keep_individual_and_couples_rates_separate():
+    bookings = [
+        {"session_type": "individuals", "starts_at": "2026-10-01T10:00:00Z", "ends_at": "2026-10-01T11:00:00Z"},
+        {"session_type": "couples", "starts_at": "2026-10-01T12:00:00Z", "ends_at": "2026-10-01T13:00:00Z"},
+        {"session_type": "couples_session", "starts_at": "2026-10-02T12:00:00Z", "ends_at": "2026-10-02T13:00:00Z"},
+    ]
+    counts = BillingService._billable_hour_counts(bookings)
+    assert counts == {"individual": 1, "couple": 2}
+
+    items, subtotal, total, billable_hours = BillingService.calculate_totals(counts)
+    item_map = {item.session_type: item for item in items}
+    assert item_map["individual"].description == "Individual Session"
+    assert item_map["individual"].unit_price == 350.0
+    assert item_map["individual"].line_total == 350.0
+    assert item_map["couple"].description == "Couples Session"
+    assert item_map["couple"].unit_price == 600.0
+    assert item_map["couple"].line_total == 1200.0
+    assert billable_hours == 3
+    assert total == subtotal == Decimal("1550.00")
