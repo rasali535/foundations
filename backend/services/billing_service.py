@@ -221,8 +221,7 @@ class BillingService:
         if not payer:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
         sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date, included_client_ids)
-        counts = BillingService._billable_hour_counts(sessions)
-        items, subtotal, total, total_sessions = BillingService.calculate_totals(counts)
+        items, subtotal, total, total_sessions = await BillingService._private_invoice_totals(db, sessions)
         name = " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip() or "Private Client"
         return InvoicePreviewResponse(
             client_id=client_id, payer_type="private_client", organisation_name=name,
@@ -243,9 +242,9 @@ class BillingService:
         if not sessions:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="No eligible uninvoiced private sessions found for this client and billing period.")
-        counts = BillingService._billable_hour_counts(sessions)
-        rate_map = BillingService._private_custom_rates(custom_rates)
-        previews, subtotal, total, total_sessions = BillingService.calculate_totals(counts, rates=rate_map)
+        previews, subtotal, total, total_sessions = await BillingService._private_invoice_totals(
+            db, sessions, custom_rates=custom_rates
+        )
         profile = await BillingService._invoice_profile(db)
         if not due_date:
             due_date = (datetime.now(timezone.utc) + __import__("datetime").timedelta(days=30)).date().isoformat()
@@ -279,6 +278,86 @@ class BillingService:
             actor_name=actor_name, metadata={"invoice_id": invoice.id, "invoice_number": invoice.invoice_number,
             "client_id": client_id, "total_sessions": total_sessions, "total_amount": float(total)})
         return invoice, items
+
+    @staticmethod
+    async def _private_invoice_totals(
+        db: AsyncIOMotorDatabase,
+        sessions: List[Dict[str, Any]],
+        custom_rates: Optional[Dict[str, float]] = None,
+    ) -> Tuple[List[InvoicePreviewItem], Decimal, Decimal, int]:
+        """Calculate private invoice lines using adult/child private rates, independent of corporate rates."""
+        overrides = BillingService._private_custom_rates(custom_rates) or {}
+        patient_ids = list({str(b.get("client_id")) for b in sessions if b.get("client_id")})
+        patients = await db.crm_clients.find(
+            {"id": {"$in": patient_ids}},
+            {"_id": 0, "id": 1, "date_of_birth": 1, "is_minor": 1}
+        ).to_list(10000)
+        patient_by_id = {p.get("id"): p for p in patients}
+
+        counts: Dict[str, int] = {}
+        for booking in sessions:
+            session_type = BillingService._normalise_session_type(booking.get("session_type", "individual"))
+            duration_hours = BillingService._billable_hour_counts([booking]).get(session_type, 1)
+            if session_type == "individual":
+                patient = patient_by_id.get(booking.get("client_id"), {})
+                is_child = patient.get("is_minor") is True
+                dob = patient.get("date_of_birth")
+                if dob:
+                    try:
+                        birth_date = datetime.fromisoformat(str(dob).replace("Z", "+00:00")).date()
+                        session_date = datetime.fromisoformat(str(booking.get("starts_at", "")).replace("Z", "+00:00")).date()
+                        age = session_date.year - birth_date.year - ((session_date.month, session_date.day) < (birth_date.month, birth_date.day))
+                        is_child = age < 18
+                    except (TypeError, ValueError):
+                        pass
+                rate_key = "individual_child" if is_child else "individual_adult"
+            else:
+                rate_key = session_type
+            counts[rate_key] = counts.get(rate_key, 0) + duration_hours
+
+        # A negotiated "individual" override applies to every adult/child individual
+        # session and keeps the legacy single consolidated invoice line.
+        if "individual" in overrides:
+            individual_quantity = counts.pop("individual_adult", 0) + counts.pop("individual_child", 0)
+            if individual_quantity:
+                counts["individual"] = individual_quantity
+
+        default_rates = {
+            "individual_adult": Decimal("500.00"),
+            "individual_child": Decimal("400.00"),
+            "individual": overrides.get("individual", Decimal("500.00")),
+            "couple": Decimal("600.00"),
+            "family": Decimal("600.00"),
+        }
+        descriptions = {
+            "individual_adult": "Adult Individual Session",
+            "individual_child": "Child Individual Session",
+            "individual": "Individual Sessions",
+            "couple": "Couples Session",
+            "family": "Family Session",
+        }
+        items: List[InvoicePreviewItem] = []
+        subtotal = Decimal("0.00")
+        total_sessions = 0
+        for rate_key, quantity in counts.items():
+            if quantity <= 0:
+                continue
+            if rate_key.startswith("individual_") and "individual" in overrides:
+                rate = overrides["individual"]
+            else:
+                rate = overrides.get(rate_key, default_rates.get(rate_key, Decimal("0.00")))
+            line_total = Decimal(quantity) * rate
+            subtotal += line_total
+            total_sessions += quantity
+            items.append(InvoicePreviewItem(
+                session_type=rate_key,
+                description=descriptions.get(rate_key, f"{rate_key.replace('_', ' ').title()} Session"),
+                quantity=quantity,
+                unit_price=float(rate),
+                line_total=float(line_total)
+            ))
+        total = subtotal
+        return items, subtotal, total, total_sessions
 
     @staticmethod
     def _private_custom_rates(custom_rates: Optional[Dict[str, float]]) -> Optional[Dict[str, Decimal]]:
