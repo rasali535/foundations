@@ -23,6 +23,7 @@ const AdminInvoiceCreate = () => {
   const [includedClientIds, setIncludedClientIds] = useState([]);
   const [statementData, setStatementData] = useState(null);
   const [statementLoading, setStatementLoading] = useState(false);
+  const [sessionPaymentSaving, setSessionPaymentSaving] = useState('');
   const [loadingOrgs, setLoadingOrgs] = useState(true);
   const [loadingPrivateClients, setLoadingPrivateClients] = useState(true);
   const [privateClientsError, setPrivateClientsError] = useState('');
@@ -170,6 +171,37 @@ const AdminInvoiceCreate = () => {
     } catch (err) {
       setCreateError(err.response?.data?.detail || 'Failed to generate draft invoice.');
       setCreating(false);
+    }
+  };
+
+  const handleRecordSessionPayment = async (event, session) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const markPaid = form.get('mark_paid') === 'on';
+    const negotiatedRate = Number(form.get('negotiated_rate'));
+    const amountPaid = Number(form.get('amount_paid') || 0);
+    if (!Number.isFinite(negotiatedRate) || negotiatedRate < 0 || (!markPaid && (!Number.isFinite(amountPaid) || amountPaid <= 0))) {
+      setPreviewError('Enter a valid negotiated rate and payment amount, or select Paid in full.');
+      return;
+    }
+    setSessionPaymentSaving(session.booking_id);
+    setPreviewError('');
+    try {
+      await api.post('/invoices/private-session-payment', {
+        payer_client_id: clientId,
+        booking_id: session.booking_id,
+        negotiated_rate: negotiatedRate,
+        amount_paid: amountPaid,
+        mark_paid: markPaid,
+        payment_date: form.get('payment_date') || undefined,
+        reference: form.get('reference') || undefined,
+        notes: form.get('notes') || undefined
+      });
+      await handleGenerateStatement();
+    } catch (err) {
+      setPreviewError(err.response?.data?.detail || 'Could not record session payment.');
+    } finally {
+      setSessionPaymentSaving('');
     }
   };
 
@@ -456,8 +488,35 @@ const AdminInvoiceCreate = () => {
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Payments received</span><p className="font-semibold">{statementData.totals.payments.toFixed(2)}</p></div>\n            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Outstanding balance</span><p className="font-semibold">{statementData.totals.outstanding.toFixed(2)}</p></div>
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Billable no-shows</span><p className="font-semibold">{statementData.totals.billable_no_shows}</p></div>
           </div>
-          <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="py-2">Date</th><th>Description</th><th>Client</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>
-            {statementData.events.map((event, index) => <tr key={index} className="border-b border-slate-100"><td className="py-2">{event.date}</td><td>{event.description}{event.notes ? <span className="block text-xs text-slate-500">{event.notes}</span> : null}</td><td>{event.client}</td><td>{event.billing_status}</td><td className="text-right">{event.amount == null ? '—' : event.amount.toFixed(2)}</td></tr>)}
+          <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="py-2">Date</th><th>Description / payment entry</th><th>Client</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>
+            {statementData.events.map((event, index) => <tr key={index} className="border-b border-slate-100 align-top">
+              <td className="py-2 whitespace-nowrap">{event.date}</td>
+              <td className="py-2 min-w-64">{event.description}{event.notes ? <span className="block text-xs text-slate-500">{event.notes}</span> : null}
+                {event.type === 'session' && event.booking_id && event.billing_status === 'Billable' && (
+                  <form onSubmit={e => handleRecordSessionPayment(e, event)} className="mt-2 p-2 bg-slate-50 rounded-lg space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-xs text-slate-600">Agreed session rate
+                        <input name="negotiated_rate" type="number" min="0" step="0.01" required defaultValue={event.negotiated_rate ?? ''} placeholder="Negotiated rate" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
+                      </label>
+                      <label className="text-xs text-slate-600">Amount received
+                        <input name="amount_paid" type="number" min="0.01" step="0.01" defaultValue="" placeholder="Payment amount" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
+                      </label>
+                      <label className="text-xs text-slate-600">Payment date
+                        <input name="payment_date" type="date" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
+                      </label>
+                      <label className="text-xs text-slate-600">Reference
+                        <input name="reference" type="text" placeholder="Receipt / reference" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
+                      </label>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-700"><input name="mark_paid" type="checkbox" /> Mark paid in full (uses agreed rate)</label>
+                    <input name="notes" type="text" placeholder="Payment note (optional)" className="w-full border rounded px-2 py-1 text-sm" />
+                    <button type="submit" disabled={sessionPaymentSaving === event.booking_id} className="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs disabled:opacity-50">{sessionPaymentSaving === event.booking_id ? 'Saving...' : 'Save rate / payment'}</button>
+                  </form>
+                )}
+                {event.type === 'session' && event.booking_id && event.negotiated_rate != null && <p className="mt-1 text-xs text-slate-600">Agreed: {event.negotiated_rate.toFixed(2)} · Paid: {(event.amount_paid || 0).toFixed(2)} · Balance: {(event.balance || 0).toFixed(2)} ({event.payment_status})</p>}
+              </td>
+              <td className="py-2">{event.client}</td><td className="py-2">{event.billing_status}</td><td className="py-2 text-right">{event.amount == null ? '—' : event.amount.toFixed(2)}</td>
+            </tr>)}
           </tbody></table></div>
         </div>
       )}
