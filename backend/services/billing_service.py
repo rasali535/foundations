@@ -154,7 +154,11 @@ class BillingService:
                 minutes = (end - start).total_seconds() / 60
                 if minutes <= 0:
                     raise ValueError("Booking end must be after start")
-                hours = max(1, math.ceil(minutes / 60))
+                complete_hours = int(minutes // 60)
+                extra_minutes = minutes - (complete_hours * 60)
+                # Allow up to 14 minutes beyond a whole hour without adding
+                # another billable hour. At 15 minutes, round up.
+                hours = max(1, complete_hours + (1 if extra_minutes >= 15 else 0))
             except (KeyError, TypeError, ValueError):
                 hours = 1
             counts[stype] = counts.get(stype, 0) + hours
