@@ -477,49 +477,145 @@ const AdminInvoiceCreate = () => {
       </div>
 
       {statementData && (
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div><h2 className="text-base font-semibold">Client account statement</h2><p className="text-xs text-slate-500">{statementData.payer_name} · {statementData.period_start} to {statementData.period_end}</p></div>
-            <button type="button" onClick={() => window.print()} className="px-3 py-2 border rounded-lg text-sm">Print / Save PDF</button>
+        <div className="statement-print-area bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+          <style>{`
+            @media print {
+              @page { size: A4; margin: 14mm; }
+              body * { visibility: hidden !important; }
+              .statement-print-area, .statement-print-area * { visibility: visible !important; }
+              .statement-print-area { position: absolute; inset: 0; width: 100%; border: 0 !important; box-shadow: none !important; }
+              .statement-no-print { display: none !important; }
+              .statement-table { font-size: 10px !important; }
+              .statement-table th, .statement-table td { padding: 7px 5px !important; }
+            }
+          `}</style>
+          <div className="p-7 sm:p-9 space-y-7">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-5 border-b-2 border-slate-900 pb-6">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.22em] text-emerald-700">Foundations Academy</p>
+                <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-950">Statement of Account</h2>
+                <p className="mt-2 text-sm text-slate-500">Private client account activity</p>
+              </div>
+              <div className="sm:text-right">
+                <p className="text-xs uppercase tracking-wider text-slate-500">Statement period</p>
+                <p className="mt-1 text-sm font-semibold text-slate-900">{statementData.period_start} — {statementData.period_end}</p>
+                <p className="mt-3 text-xs text-slate-500">Generated {new Date().toLocaleDateString('en-GB')}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Account holder / Bill to</p>
+                <p className="mt-2 text-lg font-semibold text-slate-950">{statementData.payer_name}</p>
+                {statementData.payer_email && <p className="mt-1 text-sm text-slate-600">{statementData.payer_email}</p>}
+                {statementData.payer_phone && <p className="text-sm text-slate-600">{statementData.payer_phone}</p>}
+                {statementData.payer_address && <p className="text-sm text-slate-600">{statementData.payer_address}</p>}
+              </div>
+              <div className="sm:text-right">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Patients included</p>
+                <p className="mt-2 text-sm leading-6 text-slate-800">{statementData.selected_clients.join(', ')}</p>
+                <p className="mt-3 inline-flex rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">Private rates · Adult P500/hr · Child P400/hr</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                ['Invoices issued', statementData.totals.invoiced],
+                ['Payments against invoices', statementData.totals.payments],
+                ['Invoice balance', statementData.totals.outstanding],
+                ['Uninvoiced session balance', statementData.totals.session_outstanding || 0]
+              ].map(([label, amount]) => (
+                <div key={label} className="rounded-lg border border-slate-200 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{label}</p>
+                  <p className="mt-2 text-lg font-bold tabular-nums text-slate-950">P{Number(amount || 0).toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <div className="flex items-end justify-between gap-3 mb-3">
+                <div>
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900">Account activity</h3>
+                  <p className="mt-1 text-xs text-slate-500">Charges, invoices and receipts recorded during the statement period.</p>
+                </div>
+                <p className="text-xs text-slate-500">{statementData.events.length} entries</p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="statement-table w-full text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-left text-[10px] uppercase tracking-wider text-slate-600">
+                      <th className="px-3 py-3">Date</th>
+                      <th className="px-3 py-3">Reference</th>
+                      <th className="px-3 py-3">Description</th>
+                      <th className="px-3 py-3">Patient</th>
+                      <th className="px-3 py-3 text-right">Debit</th>
+                      <th className="px-3 py-3 text-right">Credit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {statementData.events.map((event, index) => (
+                      <tr key={`${event.type}-${event.booking_id || event.reference || index}-${index}`} className="border-b border-slate-200 align-top">
+                        <td className="px-3 py-3 whitespace-nowrap text-slate-700">{event.date || '—'}</td>
+                        <td className="px-3 py-3 text-xs text-slate-500">{event.reference || event.booking_id || '—'}</td>
+                        <td className="px-3 py-3">
+                          <p className="font-medium text-slate-900">{event.description}</p>
+                          {event.notes && <p className="mt-1 text-xs text-slate-500">{event.notes}</p>}
+                          {event.type === 'session' && event.billing_status === 'Billable' && <p className="mt-1 text-[10px] text-slate-500">{event.age_category} · {event.hours} hour(s) × P{Number(event.hourly_rate || 0).toFixed(2)}</p>}
+                        </td>
+                        <td className="px-3 py-3 text-slate-700">{event.client || '—'}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{event.amount > 0 ? `P${Number(event.amount).toFixed(2)}` : '—'}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{event.amount < 0 ? `P${Math.abs(Number(event.amount)).toFixed(2)}` : '—'}</td>
+                      </tr>
+                    ))}
+                    {statementData.events.length === 0 && <tr><td colSpan="6" className="px-3 py-10 text-center text-sm text-slate-500">No account activity found for this period.</td></tr>}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-900 font-bold text-slate-950">
+                      <td colSpan="4" className="px-3 py-3 text-right uppercase text-xs">Session charges / receipts</td>
+                      <td className="px-3 py-3 text-right">P{Number(statementData.totals.session_charges || 0).toFixed(2)}</td>
+                      <td className="px-3 py-3 text-right">P{Number(statementData.totals.session_payments || 0).toFixed(2)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-4 border-t border-slate-200 pt-5">
+              <div className="text-xs text-slate-500 space-y-1">
+                <p>Billable no-shows: <strong className="text-slate-800">{statementData.totals.billable_no_shows}</strong></p>
+                <p>All amounts are in Botswana Pula (BWP).</p>
+                <p>This statement is an account summary and should be read together with issued invoices and payment receipts.</p>
+              </div>
+              <div className="sm:text-right">
+                <p className="text-xs uppercase tracking-wider text-slate-500">Invoice balance due</p>
+                <p className="text-2xl font-bold tabular-nums text-slate-950">P{Number(statementData.totals.outstanding || 0).toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+              </div>
+            </div>
           </div>
-          <p className="text-xs text-slate-500">Selected clients: {statementData.selected_clients.join(', ')}</p>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Invoiced</span><p className="font-semibold">{statementData.totals.invoiced.toFixed(2)}</p></div>
-            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Payments received</span><p className="font-semibold">{statementData.totals.payments.toFixed(2)}</p></div>\n            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Outstanding balance</span><p className="font-semibold">{statementData.totals.outstanding.toFixed(2)}</p></div>
-            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Billable no-shows</span><p className="font-semibold">{statementData.totals.billable_no_shows}</p></div>
-            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Session charges (agreed rates)</span><p className="font-semibold">{(statementData.totals.session_charges || 0).toFixed(2)}</p></div>
-            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Session payments</span><p className="font-semibold">{(statementData.totals.session_payments || 0).toFixed(2)}</p></div>
+          <div className="statement-no-print border-t border-slate-200 bg-slate-50 p-4 flex justify-between items-center gap-3">
+            <p className="text-xs text-slate-500">Admin-only payment reconciliation is kept outside the printable statement.</p>
+            <button type="button" onClick={() => window.print()} className="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-semibold">Print / Save PDF</button>
           </div>
-          <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="py-2">Date</th><th>Description / payment entry</th><th>Client</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>
-            {statementData.events.map((event, index) => <tr key={index} className="border-b border-slate-100 align-top">
-              <td className="py-2 whitespace-nowrap">{event.date}</td>
-              <td className="py-2 min-w-64">{event.description}{event.notes ? <span className="block text-xs text-slate-500">{event.notes}</span> : null}
-                {event.type === 'session' && event.booking_id && event.billing_status === 'Billable' && (
-                  <form onSubmit={e => handleRecordSessionPayment(e, event)} className="mt-2 p-2 bg-slate-50 rounded-lg space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="text-xs text-slate-600">Agreed session rate
-                        <input name="negotiated_rate" type="number" min="0" step="0.01" required defaultValue={event.negotiated_rate ?? ''} placeholder="Negotiated rate" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
-                      </label>
-                      <label className="text-xs text-slate-600">Amount received
-                        <input name="amount_paid" type="number" min="0.01" step="0.01" defaultValue="" placeholder="Payment amount" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
-                      </label>
-                      <label className="text-xs text-slate-600">Payment date
-                        <input name="payment_date" type="date" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
-                      </label>
-                      <label className="text-xs text-slate-600">Reference
-                        <input name="reference" type="text" placeholder="Receipt / reference" className="mt-1 w-full border rounded px-2 py-1 text-sm" />
-                      </label>
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-slate-700"><input name="mark_paid" type="checkbox" /> Mark paid in full (uses agreed rate)</label>
-                    <input name="notes" type="text" placeholder="Payment note (optional)" className="w-full border rounded px-2 py-1 text-sm" />
-                    <button type="submit" disabled={sessionPaymentSaving === event.booking_id} className="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs disabled:opacity-50">{sessionPaymentSaving === event.booking_id ? 'Saving...' : 'Save rate / payment'}</button>
-                  </form>
-                )}
-                {event.type === 'session' && event.booking_id && event.negotiated_rate != null && <p className="mt-1 text-xs text-slate-600">Agreed: {event.negotiated_rate.toFixed(2)} · Paid: {(event.amount_paid || 0).toFixed(2)} · Balance: {(event.balance || 0).toFixed(2)} ({event.payment_status})</p>}
-              </td>
-              <td className="py-2">{event.client}</td><td className="py-2">{event.billing_status}</td><td className="py-2 text-right">{event.amount == null ? '—' : event.amount.toFixed(2)}</td>
-            </tr>)}
-          </tbody></table></div>
+          <div className="statement-no-print p-5 border-t border-slate-200 space-y-3">
+            <h3 className="font-semibold text-slate-900">Session payment reconciliation</h3>
+            {statementData.events.filter(event => event.type === 'session' && event.booking_id && event.billing_status === 'Billable').map(event => (
+              <div key={event.booking_id} className="rounded-lg border border-slate-200 p-3">
+                <div className="flex flex-col sm:flex-row sm:justify-between gap-1 mb-2">
+                  <p className="text-sm font-medium text-slate-900">{event.date} · {event.client} · {event.description}</p>
+                  <p className="text-xs text-slate-600">Agreed P{Number(event.negotiated_rate || 0).toFixed(2)} · Paid P{Number(event.amount_paid || 0).toFixed(2)} · Balance P{Number(event.balance || 0).toFixed(2)}</p>
+                </div>
+                <form onSubmit={e => handleRecordSessionPayment(e, event)} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                  <input name="negotiated_rate" type="number" min="0" step="0.01" required defaultValue={event.negotiated_rate ?? ''} aria-label="Agreed session rate" placeholder="Agreed rate" className="border rounded px-2 py-2 text-sm" />
+                  <input name="amount_paid" type="number" min="0.01" step="0.01" aria-label="Amount received" placeholder="Amount received" className="border rounded px-2 py-2 text-sm" />
+                  <input name="payment_date" type="date" aria-label="Payment date" className="border rounded px-2 py-2 text-sm" />
+                  <input name="reference" type="text" aria-label="Payment reference" placeholder="Receipt reference" className="border rounded px-2 py-2 text-sm" />
+                  <button type="submit" disabled={sessionPaymentSaving === event.booking_id} className="px-3 py-2 bg-emerald-700 text-white rounded text-sm">{sessionPaymentSaving === event.booking_id ? 'Saving…' : 'Record payment'}</button>
+                  <label className="sm:col-span-5 flex items-center gap-2 text-xs text-slate-600"><input name="mark_paid" type="checkbox" /> Mark remaining balance paid in full</label>
+                  <input name="notes" type="text" placeholder="Optional payment note" className="sm:col-span-5 border rounded px-2 py-2 text-sm" />
+                </form>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {previewError && (
