@@ -134,10 +134,10 @@ const AdminInvoices = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <Receipt className="w-7 h-7 text-emerald-600" />
-            Corporate Invoices
+            Invoices
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Hourly corporate billing for completed counselling services.
+            Corporate and private billing for completed counselling services.
           </p>
         </div>
         <button
@@ -198,7 +198,7 @@ const AdminInvoices = () => {
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Search invoice number or organisation..."
+              placeholder="Search invoice number or payer..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -281,7 +281,7 @@ const AdminInvoices = () => {
                     <td className="px-5 py-4 font-medium text-slate-800">
                       <div className="flex items-center gap-2">
                         <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                        {inv.organisation_name}
+                        {inv.organisation_name || inv.bill_to_details?.name || 'Private Client'}
                       </div>
                     </td>
                     <td className="px-5 py-4 text-slate-600 whitespace-nowrap">

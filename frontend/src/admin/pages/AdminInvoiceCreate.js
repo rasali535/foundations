@@ -16,6 +16,9 @@ import {
 const AdminInvoiceCreate = () => {
   const navigate = useNavigate();
   const [organisations, setOrganisations] = useState([]);
+  const [privateClients, setPrivateClients] = useState([]);
+  const [payerType, setPayerType] = useState('organisation');
+  const [clientId, setClientId] = useState('');
   const [loadingOrgs, setLoadingOrgs] = useState(true);
 
   // Form State
@@ -44,6 +47,9 @@ const AdminInvoiceCreate = () => {
       try {
         const res = await api.get('/admin-ops/organisations');
         setOrganisations(res.data);
+        const clientsRes = await api.get('/clients', { params: { page: 1, limit: 100 } });
+        const clients = clientsRes.data?.clients || [];
+        setPrivateClients(clients.filter(c => !c.organisation_id && (!c.billing_client_id || c.billing_client_id === c.id)));
       } catch (err) {
         console.error('Failed to load organisations:', err);
       } finally {
@@ -62,7 +68,7 @@ const AdminInvoiceCreate = () => {
   }, []);
 
   const handlePreview = async () => {
-    if (!organisationId || !startDate || !endDate) {
+    if ((payerType === 'organisation' ? !organisationId : !clientId) || !startDate || !endDate || endDate < startDate) {
       setPreviewError('Please select an organisation and valid date range.');
       return;
     }
@@ -72,7 +78,7 @@ const AdminInvoiceCreate = () => {
     try {
       const res = await api.get('/invoices/preview', {
         params: {
-          organisation_id: organisationId,
+          ...(payerType === 'organisation' ? { organisation_id: organisationId } : { client_id: clientId }),
           billing_period_start: startDate,
           billing_period_end: endDate
         }
@@ -86,12 +92,12 @@ const AdminInvoiceCreate = () => {
   };
 
   const handleGenerateInvoice = async () => {
-    if (!organisationId || !startDate || !endDate) return;
+    if ((payerType === 'organisation' ? !organisationId : !clientId) || !startDate || !endDate || endDate < startDate) return;
     setCreating(true);
     setCreateError('');
     try {
       const payload = {
-        organisation_id: organisationId,
+        ...(payerType === 'organisation' ? { organisation_id: organisationId } : { client_id: clientId }),
         billing_period_start: startDate,
         billing_period_end: endDate,
         due_date: dueDate || undefined,
@@ -126,7 +132,7 @@ const AdminInvoiceCreate = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <Receipt className="w-6 h-6 text-emerald-600" />
-            Generate Corporate Invoice
+            Generate {payerType === 'organisation' ? 'Corporate' : 'Private Individual'} Invoice
           </h1>
           <p className="text-sm text-slate-600">
             Preview and generate an aggregate invoice from completed sessions and billable late cancellations.
@@ -138,11 +144,18 @@ const AdminInvoiceCreate = () => {
       <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
         <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
           <Calendar className="w-4 h-4 text-emerald-600" />
-          1. Billing Scope & Target Organisation
+          1. Billing Scope & Payer
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Invoice Type *</label>
+            <select value={payerType} onChange={e => { setPayerType(e.target.value); setOrganisationId(''); setClientId(''); setPreviewData(null); }} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
+              <option value="organisation">Corporate organisation</option>
+              <option value="private_client">Private individual / family payer</option>
+            </select>
+          </div>
+          <div className={payerType === 'organisation' ? 'sm:col-span-2' : 'hidden'}>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
               Target Organisation *
             </label>
@@ -175,6 +188,14 @@ const AdminInvoiceCreate = () => {
                 </option>
               ))}
             </select>
+          </div>
+          <div className={payerType === 'private_client' ? 'sm:col-span-2' : 'hidden'}>
+            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Private Billing Contact *</label>
+            <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingOrgs} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
+              <option value="">-- Select CRM payer --</option>
+              {privateClients.map(c => <option key={c.id} value={c.id}>{c.first_name} {c.last_name} ({c.client_number})</option>)}
+            </select>
+            <p className="text-xs text-slate-500 mt-1">Child sessions are billed to the registered parent or guardian payer.</p>
           </div>
 
           <div>
@@ -219,7 +240,7 @@ const AdminInvoiceCreate = () => {
             />
           </div>
 
-          {selectedOrgObj && (
+          {payerType === 'organisation' && selectedOrgObj && (
             <div className="sm:col-span-2 pt-4 border-t border-slate-100 space-y-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Invoice Details for {selectedOrgObj.name}</h3>
@@ -266,7 +287,7 @@ const AdminInvoiceCreate = () => {
           <button
             type="button"
             onClick={handlePreview}
-            disabled={previewLoading || !organisationId || !startDate || !endDate}
+            disabled={previewLoading || (payerType === 'organisation' ? !organisationId : !clientId) || !startDate || !endDate || endDate < startDate}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-sm font-medium rounded-lg shadow-sm transition-colors"
           >
             {previewLoading ? (
