@@ -716,3 +716,38 @@ async def test_private_invoice_preview_and_draft_use_adult_and_child_private_rat
     assert invoice_lines["individual_child"].unit_price == 400.0
     assert invoice.total == 900.0
     assert SESSION_RATES["individual"] == Decimal("350.00")
+
+
+@pytest.mark.asyncio
+async def test_private_statement_charges_match_invoice_preview(billing_test_app):
+    app, db = billing_test_app
+    payer, adult, child = "parity-payer", "parity-adult", "parity-child"
+    await db.crm_clients.insert_many([
+        {"id": payer, "first_name": "Account", "last_name": "Payer", "organisation_id": None},
+        {"id": adult, "first_name": "Adult", "last_name": "Patient", "date_of_birth": "1990-01-01", "organisation_id": None},
+        {"id": child, "first_name": "Child", "last_name": "Patient", "date_of_birth": "2015-01-01", "organisation_id": None},
+    ])
+    await db.bookings.insert_many([
+        {"id": "parity-adult-session", "client_id": adult, "payer_client_id": payer, "session_type": "individual", "starts_at": "2026-12-03T10:00:00+00:00", "ends_at": "2026-12-03T11:00:00+00:00", "status": "completed"},
+        {"id": "parity-child-session", "client_id": child, "payer_client_id": payer, "session_type": "individual", "starts_at": "2026-12-04T10:00:00+00:00", "ends_at": "2026-12-04T11:00:00+00:00", "status": "completed"},
+        {"id": "parity-couple-session", "client_id": adult, "payer_client_id": payer, "session_type": "couples", "starts_at": "2026-12-05T10:00:00+00:00", "ends_at": "2026-12-05T11:00:00+00:00", "status": "completed"},
+        {"id": "parity-no-show", "client_id": adult, "payer_client_id": payer, "session_type": "individual", "starts_at": "2026-12-06T10:00:00+00:00", "ends_at": "2026-12-06T11:00:00+00:00", "status": "no_show"},
+        {"id": "parity-confirmed", "client_id": adult, "payer_client_id": payer, "session_type": "individual", "starts_at": "2026-12-07T10:00:00+00:00", "ends_at": "2026-12-07T11:00:00+00:00", "status": "confirmed"},
+    ])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await ac.post("/api/login", json={"username": "admin", "password": "adminpass123"})
+        params = [("client_id", payer), ("billing_period_start", "2026-12-01"), ("billing_period_end", "2026-12-31"), ("included_client_ids", adult), ("included_client_ids", child)]
+        preview = await ac.get("/api/invoices/preview", params=params)
+        statement = await ac.get("/api/invoices/private-statement", params=params)
+    assert preview.status_code == 200, preview.text
+    assert statement.status_code == 200, statement.text
+    preview_data, statement_data = preview.json(), statement.json()
+    assert preview_data["total_sessions"] == 4
+    assert preview_data["total"] == 2000.0
+    assert statement_data["totals"]["session_charges"] == preview_data["total"]
+    assert statement_data["totals"]["billable_no_shows"] == 1
+    billable = [e for e in statement_data["events"] if e.get("type") == "session" and e.get("billing_status") == "Billable"]
+    assert round(sum(e["amount"] for e in billable), 2) == preview_data["total"]
+    assert {e["booking_id"] for e in billable} == {"parity-adult-session", "parity-child-session", "parity-couple-session", "parity-no-show"}
+    assert next(e for e in billable if e["booking_id"] == "parity-child-session")["amount"] == 400.0
+    assert next(e for e in billable if e["booking_id"] == "parity-couple-session")["amount"] == 600.0

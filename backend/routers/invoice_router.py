@@ -145,7 +145,7 @@ async def private_client_statement(
     billing_period_end: str = Query(...),
     user: Dict = Depends(require_admin)
 ):
-    """Professional account statement using private-client rates, never corporate contract rates."""
+    """Build a private account statement using the same eligible sessions and pricing as invoice preview."""
     db = get_db(request)
     payer = await db.crm_clients.find_one(
         {"id": client_id},
@@ -154,21 +154,27 @@ async def private_client_statement(
     if not payer:
         raise HTTPException(status_code=404, detail="Private billing payer not found")
 
-    patient_ids = list(dict.fromkeys([client_id, *included_client_ids]))
+    requested_patient_ids = list(dict.fromkeys([client_id, *included_client_ids]))
     patients = await db.crm_clients.find(
         {
-            "id": {"$in": patient_ids},
+            "id": {"$in": requested_patient_ids},
             "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}, {"organisation_id": ""}]
         },
         {"_id": 0, "id": 1, "first_name": 1, "last_name": 1, "date_of_birth": 1, "is_minor": 1}
     ).to_list(1000)
-    # Only private CRM profiles can be attached to a private payer statement.
     patient_ids = [p["id"] for p in patients if p.get("id")]
     patient_by_id = {p["id"]: p for p in patients if p.get("id")}
     names = {
         p["id"]: " ".join(x for x in [p.get("first_name"), p.get("last_name")] if x).strip()
         for p in patients if p.get("id")
     }
+
+    # This is the same eligibility function used by private invoice preview and draft creation.
+    eligible_sessions = await BillingService.get_uninvoiced_private_sessions(
+        db, client_id, billing_period_start, billing_period_end, patient_ids
+    )
+    eligible_ids = {str(b.get("id")) for b in eligible_sessions if b.get("id")}
+    charge_details = await BillingService._private_session_charge_details(db, eligible_sessions)
 
     bookings = await db.bookings.find({
         "client_id": {"$in": patient_ids},
@@ -193,50 +199,27 @@ async def private_client_statement(
     for rows in payments_by_booking.values():
         rows.sort(key=lambda p: (p.get("payment_date") or "", p.get("created_at") or ""))
 
-    def is_child_patient(patient, session_date):
-        if patient.get("is_minor") is True:
-            return True
-        dob = patient.get("date_of_birth")
-        if not dob:
-            return False
-        try:
-            birth_date = datetime.fromisoformat(str(dob).replace("Z", "+00:00")).date()
-            on_date = datetime.fromisoformat(str(session_date).replace("Z", "+00:00")).date()
-            age = on_date.year - birth_date.year - ((on_date.month, on_date.day) < (birth_date.month, birth_date.day))
-            return age < 18
-        except (TypeError, ValueError):
-            return False
-
     events = []
     for booking in bookings:
-        booking_payer_id = booking.get("payer_client_id")
-        patient_id = booking.get("client_id")
-        # The selected payer may include a patient's own privately attributed
-        # sessions. Do not include sessions assigned to a different third-party
-        # payer unless that payer is the account holder selected for this statement.
-        if booking_payer_id and booking_payer_id not in {client_id, patient_id}:
-            continue
         state = booking.get("status", "unknown")
-        # A no-show is billable unless an administrator explicitly recorded it as non-billable.
-        billable = (
+        is_billable_status = (
             state in {"completed", "late_cancelled_billable"}
             or (state == "no_show" and booking.get("cancellation_billing_status") != "non_billable")
         )
+        booking_id = str(booking.get("id") or "")
+        # Billable sessions already invoiced, assigned to another payer, or otherwise
+        # ineligible are represented by the invoice/account ledger, not charged again.
+        if is_billable_status and booking_id not in eligible_ids:
+            continue
+
         session_payments = payments_by_booking.get(booking.get("id"), [])
         patient = patient_by_id.get(booking.get("client_id"), {})
-        child_rate = is_child_patient(patient, booking.get("starts_at") or "")
-        hourly_rate = 400.0 if child_rate else 500.0
-        hours_by_type = BillingService._billable_hour_counts([booking])
-        normalized_type = BillingService._normalise_session_type(str(booking.get("session_type") or "individual"))
-        hours = float(hours_by_type.get(normalized_type, 1) or 1)
-        standard_rate = round(hourly_rate * hours, 2)
-        agreed_rate = (
-            float(session_payments[-1].get("negotiated_rate"))
-            if session_payments and session_payments[-1].get("negotiated_rate") is not None
-            else float(booking.get("negotiated_rate") or standard_rate)
-        )
+        detail = charge_details.get(booking_id, {})
+        hours = int(detail.get("hours", 0) or 0)
+        unit_rate = float(detail.get("unit_price", 0) or 0)
+        charge = float(detail.get("line_total", 0) or 0) if is_billable_status else None
         paid_amount = round(sum(float(p.get("amount_paid") or 0) for p in session_payments), 2)
-        session_balance = max(0.0, round(agreed_rate - paid_amount, 2)) if billable else None
+        session_balance = max(0.0, round(charge - paid_amount, 2)) if charge is not None else None
         events.append({
             "date": str(booking.get("starts_at") or "")[:10],
             "type": "session",
@@ -244,17 +227,17 @@ async def private_client_statement(
             "reference": booking.get("id"),
             "description": labels.get(state, state.replace("_", " ").title()),
             "client": names.get(booking.get("client_id"), "Selected client"),
-            "session_type": booking.get("session_type"),
+            "session_type": BillingService._normalise_session_type(booking.get("session_type") or "individual"),
             "status": state,
-            "age_category": "Child" if child_rate else "Adult",
-            "hours": hours,
-            "hourly_rate": hourly_rate,
-            "billing_status": "Billable" if billable else "Not billable",
-            "amount": agreed_rate if billable else None,
-            "negotiated_rate": agreed_rate if billable else None,
+            "age_category": detail.get("age_category"),
+            "hours": hours if is_billable_status else None,
+            "hourly_rate": unit_rate if is_billable_status else None,
+            "billing_status": "Billable" if is_billable_status else "Not billable",
+            "amount": charge,
+            "negotiated_rate": unit_rate if is_billable_status else None,
             "amount_paid": paid_amount,
             "balance": session_balance,
-            "payment_status": ("Paid" if session_balance == 0 else "Partially paid" if paid_amount else "Unpaid") if billable else "Not billable",
+            "payment_status": ("Paid" if session_balance == 0 else "Partially paid" if paid_amount else "Unpaid") if is_billable_status else "Not billable",
             "notes": booking.get("cancellation_reason") if state in {"cancelled", "late_cancelled_billable", "no_show"} else None
         })
         for payment in session_payments:
@@ -316,7 +299,7 @@ async def private_client_statement(
         "period_start": billing_period_start,
         "period_end": billing_period_end,
         "currency": "BWP",
-        "rate_schedule": {"adult_hourly": 500, "child_hourly": 400, "label": "Private client rates"},
+        "rate_schedule": {"adult_hourly": 500, "child_hourly": 400, "couple_hourly": 600, "family_hourly": 600, "label": "Private client rates"},
         "selected_clients": [names.get(pid, "Selected client") for pid in patient_ids],
         "events": events,
         "totals": {

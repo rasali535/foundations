@@ -298,12 +298,12 @@ class BillingService:
         return invoice, items
 
     @staticmethod
-    async def _private_invoice_totals(
+    async def _private_session_charge_details(
         db: AsyncIOMotorDatabase,
         sessions: List[Dict[str, Any]],
         custom_rates: Optional[Dict[str, float]] = None,
-    ) -> Tuple[List[InvoicePreviewItem], Decimal, Decimal, int]:
-        """Calculate private invoice lines using adult/child private rates, independent of corporate rates."""
+    ) -> Dict[str, Dict[str, Any]]:
+        """Return per-booking charges using the exact rate and duration rules used by private invoices."""
         overrides = BillingService._private_custom_rates(custom_rates) or {}
         patient_ids = list({str(b.get("client_id")) for b in sessions if b.get("client_id")})
         patients = await db.crm_clients.find(
@@ -311,11 +311,12 @@ class BillingService:
             {"_id": 0, "id": 1, "date_of_birth": 1, "is_minor": 1}
         ).to_list(10000)
         patient_by_id = {p.get("id"): p for p in patients}
+        details: Dict[str, Dict[str, Any]] = {}
 
-        counts: Dict[str, int] = {}
         for booking in sessions:
             session_type = BillingService._normalise_session_type(booking.get("session_type", "individual"))
-            duration_hours = BillingService._billable_hour_counts([booking]).get(session_type, 1)
+            hours = int(BillingService._billable_hour_counts([booking]).get(session_type, 1) or 1)
+            age_category = None
             if session_type == "individual":
                 patient = patient_by_id.get(booking.get("client_id"), {})
                 is_child = patient.get("is_minor") is True
@@ -328,25 +329,50 @@ class BillingService:
                         is_child = age < 18
                     except (TypeError, ValueError):
                         pass
+                age_category = "Child" if is_child else "Adult"
                 rate_key = "individual_child" if is_child else "individual_adult"
             else:
                 rate_key = session_type
-            counts[rate_key] = counts.get(rate_key, 0) + duration_hours
 
-        # A negotiated "individual" override applies to every adult/child individual
-        # session and keeps the legacy single consolidated invoice line.
-        if "individual" in overrides:
-            individual_quantity = counts.pop("individual_adult", 0) + counts.pop("individual_child", 0)
-            if individual_quantity:
-                counts["individual"] = individual_quantity
+            # An individual override deliberately consolidates adult and child
+            # sessions into the same invoice line, preserving legacy behavior.
+            if rate_key.startswith("individual_") and "individual" in overrides:
+                rate_key = "individual"
+            defaults = {
+                "individual_adult": Decimal("500.00"),
+                "individual_child": Decimal("400.00"),
+                "individual": Decimal("500.00"),
+                "couple": Decimal("600.00"),
+                "family": Decimal("600.00"),
+            }
+            rate = overrides.get(rate_key, defaults.get(rate_key, Decimal("0.00")))
+            details[str(booking.get("id") or id(booking))] = {
+                "rate_key": rate_key,
+                "hours": hours,
+                "unit_price": rate,
+                "line_total": (Decimal(hours) * rate).quantize(Decimal("0.01")),
+                "age_category": age_category,
+            }
+        return details
 
-        default_rates = {
-            "individual_adult": Decimal("500.00"),
-            "individual_child": Decimal("400.00"),
-            "individual": overrides.get("individual", Decimal("500.00")),
-            "couple": Decimal("600.00"),
-            "family": Decimal("600.00"),
-        }
+    @staticmethod
+    async def _private_invoice_totals(
+        db: AsyncIOMotorDatabase,
+        sessions: List[Dict[str, Any]],
+        custom_rates: Optional[Dict[str, float]] = None,
+    ) -> Tuple[List[InvoicePreviewItem], Decimal, Decimal, int]:
+        """Aggregate invoice lines from the shared per-booking private charge calculation."""
+        details = await BillingService._private_session_charge_details(db, sessions, custom_rates)
+        counts: Dict[str, int] = {}
+        rates: Dict[str, Decimal] = {}
+        for booking in sessions:
+            detail = details.get(str(booking.get("id") or id(booking)))
+            if not detail:
+                continue
+            key = detail["rate_key"]
+            counts[key] = counts.get(key, 0) + detail["hours"]
+            rates[key] = detail["unit_price"]
+
         descriptions = {
             "individual_adult": "Adult Individual Session",
             "individual_child": "Child Individual Session",
@@ -360,11 +386,8 @@ class BillingService:
         for rate_key, quantity in counts.items():
             if quantity <= 0:
                 continue
-            if rate_key.startswith("individual_") and "individual" in overrides:
-                rate = overrides["individual"]
-            else:
-                rate = overrides.get(rate_key, default_rates.get(rate_key, Decimal("0.00")))
-            line_total = Decimal(quantity) * rate
+            rate = rates[rate_key]
+            line_total = (Decimal(quantity) * rate).quantize(Decimal("0.01"))
             subtotal += line_total
             total_sessions += quantity
             items.append(InvoicePreviewItem(
@@ -374,7 +397,7 @@ class BillingService:
                 unit_price=float(rate),
                 line_total=float(line_total)
             ))
-        total = subtotal
+        total = subtotal.quantize(Decimal("0.01"))
         return items, subtotal, total, total_sessions
 
     @staticmethod
