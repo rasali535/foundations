@@ -64,14 +64,14 @@ const AdminInvoiceCreate = () => {
     // must never prevent private billing contacts from loading.
     const fetchPrivateClients = async () => {
       try {
-        const firstPage = await api.get('/clients', { params: { page: 1, limit: 100 } });
+        const firstPage = await api.get('/crm/clients', { params: { page: 1, limit: 100 } });
         const pageData = firstPage.data || {};
         const clients = [...(Array.isArray(pageData.clients) ? pageData.clients : [])];
         const totalPages = Math.max(1, Number(pageData.total_pages || 1));
         if (totalPages > 1) {
           const remainingPages = await Promise.all(
             Array.from({ length: totalPages - 1 }, (_, index) =>
-              api.get('/clients', { params: { page: index + 2, limit: 100 } })
+              api.get('/crm/clients', { params: { page: index + 2, limit: 100 } })
             )
           );
           remainingPages.forEach(response => {
