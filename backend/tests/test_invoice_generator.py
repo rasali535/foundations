@@ -606,3 +606,63 @@ async def test_private_invoice_consolidates_sessions_and_bills_guardian_not_chil
     assert (await db.bookings.find_one({"id": "private-0"})).get("active_invoice_id") == invoice.id
     remaining = await BillingService.preview_private_invoice(db, "guardian-payer", "2026-09-01", "2026-09-30")
     assert remaining.total_sessions == 0
+
+
+@pytest.mark.asyncio
+async def test_private_statement_uses_private_adult_and_child_rates_and_bills_uncommunicated_no_show(billing_test_app):
+    """Private statements use P500 adult / P400 child rates without changing corporate defaults."""
+    app, db = billing_test_app
+    payer = CRMClient(
+        id="private-statement-payer", first_name="Private", last_name="Payer",
+        email="payer@example.com", phone="+26771000000", client_number="FCA-PRIVATE-PAYER"
+    )
+    child = CRMClient(
+        id="private-statement-child", first_name="Young", last_name="Client",
+        client_number="FCA-PRIVATE-CHILD", is_minor=True
+    )
+    await db.crm_clients.insert_many([payer.model_dump(), child.model_dump()])
+
+    adult_session = Booking(
+        id="private-statement-adult", client_id="private-statement-payer",
+        payer_type="private_client", payer_client_id="private-statement-payer",
+        session_type="individual", session_mode="in_person",
+        starts_at="2026-12-10T10:00:00Z", ends_at="2026-12-10T11:00:00Z",
+        status="completed"
+    )
+    child_session = Booking(
+        id="private-statement-child-session", client_id="private-statement-child",
+        payer_type="private_client", payer_client_id="private-statement-payer",
+        session_type="individual", session_mode="in_person",
+        starts_at="2026-12-11T10:00:00Z", ends_at="2026-12-11T11:00:00Z",
+        status="completed"
+    )
+    no_show = Booking(
+        id="private-statement-no-show", client_id="private-statement-payer",
+        payer_type="private_client", payer_client_id="private-statement-payer",
+        session_type="individual", session_mode="in_person",
+        starts_at="2026-12-12T10:00:00Z", ends_at="2026-12-12T11:00:00Z",
+        status="no_show"
+    )
+    await db.bookings.insert_many([
+        adult_session.model_dump(), child_session.model_dump(), no_show.model_dump()
+    ])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await ac.post("/api/login", json={"username": "admin", "password": "adminpass123"})
+        response = await ac.get(
+            "/api/invoices/private-statement",
+            params=[
+                ("client_id", "private-statement-payer"),
+                ("included_client_ids", "private-statement-child"),
+                ("billing_period_start", "2026-12-01"),
+                ("billing_period_end", "2026-12-31")
+            ]
+        )
+
+    assert response.status_code == 200
+    events = {event["booking_id"]: event for event in response.json()["events"] if event.get("type") == "session"}
+    assert events["private-statement-adult"]["hourly_rate"] == 500.0
+    assert events["private-statement-child-session"]["hourly_rate"] == 400.0
+    assert events["private-statement-no-show"]["billing_status"] == "Billable"
+    assert response.json()["totals"]["billable_no_shows"] == 1
+    assert SESSION_RATES["individual"] == Decimal("350.00")
