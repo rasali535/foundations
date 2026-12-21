@@ -46,7 +46,7 @@ def require_hr_user(request: Request) -> Dict[str, Any]:
 
 # ==================== Admin Invoice Endpoints ====================
 
-@invoice_router.get("/invoices/preview", response_model=InvoicePreviewResponse)
+@invoice_router.get("/invoices/preview", response_model=InvoicePreviewResponse, response_model_exclude={"client_id"})
 async def preview_invoice(
     request: Request,
     organisation_id: Optional[str] = Query(None, description="ID of organisation to bill"),
@@ -93,11 +93,11 @@ async def create_draft_invoice(
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide exactly one of organisation_id or client_id.")
     return {
-        "invoice": invoice.model_dump(),
+        # Keep the private payer reference internal; never expose CRM IDs in invoice APIs.\n        "invoice": invoice.model_dump(exclude={"client_id"}),
         "items": [it.model_dump() for it in items]
     }
 
-@invoice_router.get("/invoices", response_model=List[Invoice])
+@invoice_router.get("/invoices", response_model=List[Invoice], response_model_exclude={"client_id"})
 async def list_invoices(
     request: Request,
     organisation_id: Optional[str] = Query(None),
