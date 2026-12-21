@@ -127,7 +127,7 @@ const AdminInvoiceCreate = () => {
         billing_phone: billingPhone || undefined,
         billing_address: billingAddress || undefined,
         invoice_notes: invoiceNotes || undefined,
-        ...(payerType === 'private_client' && Object.keys(privateRateOverrides).length ? { custom_rates: privateRateOverrides } : {})
+        ...(payerType === 'private_client' && Object.entries(privateRateOverrides).some(([_, value]) => value !== '' && Number.isFinite(Number(value))) ? { custom_rates: Object.fromEntries(Object.entries(privateRateOverrides).filter(([_, value]) => value !== '' && Number.isFinite(Number(value))).map(([key, value]) => [key, Number(value)])) } : {})
       };
       const res = await api.post('/invoices', payload);
       const newInvoice = res.data.invoice;
