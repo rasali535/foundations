@@ -156,9 +156,14 @@ async def private_client_statement(
 
     patient_ids = list(dict.fromkeys([client_id, *included_client_ids]))
     patients = await db.crm_clients.find(
-        {"id": {"$in": patient_ids}},
+        {
+            "id": {"$in": patient_ids},
+            "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}, {"organisation_id": ""}]
+        },
         {"_id": 0, "id": 1, "first_name": 1, "last_name": 1, "date_of_birth": 1, "is_minor": 1}
     ).to_list(1000)
+    # Only private CRM profiles can be attached to a private payer statement.
+    patient_ids = [p["id"] for p in patients if p.get("id")]
     patient_by_id = {p["id"]: p for p in patients if p.get("id")}
     names = {
         p["id"]: " ".join(x for x in [p.get("first_name"), p.get("last_name")] if x).strip()
