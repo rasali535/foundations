@@ -145,77 +145,180 @@ async def private_client_statement(
     billing_period_end: str = Query(...),
     user: Dict = Depends(require_admin)
 ):
-    """Account activity statement for one private payer and explicitly selected patient profiles."""
+    """Professional account statement using private-client rates, never corporate contract rates."""
     db = get_db(request)
-    payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0, "first_name": 1, "last_name": 1})
+    payer = await db.crm_clients.find_one(
+        {"id": client_id},
+        {"_id": 0, "id": 1, "first_name": 1, "last_name": 1, "email": 1, "phone": 1, "billing_address": 1, "location": 1}
+    )
     if not payer:
         raise HTTPException(status_code=404, detail="Private billing payer not found")
-    patient_ids = list(set(included_client_ids) | {client_id})
-    patients = await db.crm_clients.find({"id": {"$in": patient_ids}}, {"_id": 0, "id": 1, "first_name": 1, "last_name": 1}).to_list(1000)
-    names = {p["id"]: " ".join(x for x in [p.get("first_name"), p.get("last_name")] if x).strip() for p in patients}
+
+    patient_ids = list(dict.fromkeys([client_id, *included_client_ids]))
+    patients = await db.crm_clients.find(
+        {"id": {"$in": patient_ids}},
+        {"_id": 0, "id": 1, "first_name": 1, "last_name": 1, "date_of_birth": 1, "is_minor": 1}
+    ).to_list(1000)
+    patient_by_id = {p["id"]: p for p in patients if p.get("id")}
+    names = {
+        p["id"]: " ".join(x for x in [p.get("first_name"), p.get("last_name")] if x).strip()
+        for p in patients if p.get("id")
+    }
+
     bookings = await db.bookings.find({
         "client_id": {"$in": patient_ids},
-        "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}],
+        "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}, {"organisation_id": ""}],
         "starts_at": {"$gte": billing_period_start, "$lte": billing_period_end + "T23:59:59"}
     }, {"_id": 0}).to_list(10000)
-    labels = {"completed": "Completed session", "no_show": "No-show session", "cancelled": "Cancelled appointment",
-              "late_cancelled_billable": "Late cancellation", "rescheduled": "Rescheduled appointment",
-              "confirmed": "Scheduled session", "pending": "Pending appointment"}
+
+    labels = {
+        "completed": "Completed session", "no_show": "No-show session",
+        "cancelled": "Cancelled appointment", "late_cancelled_billable": "Late cancellation",
+        "rescheduled": "Rescheduled appointment", "confirmed": "Scheduled session",
+        "pending": "Pending appointment"
+    }
+    booking_ids = [b.get("id") for b in bookings if b.get("id")]
     payment_rows = await db.private_session_payments.find(
-        {"payer_client_id": client_id, "booking_id": {"$in": [b.get("id") for b in bookings if b.get("id")]}},
+        {"payer_client_id": client_id, "booking_id": {"$in": booking_ids}},
         {"_id": 0}
     ).to_list(50000)
     payments_by_booking = {}
     for payment in payment_rows:
         payments_by_booking.setdefault(payment.get("booking_id"), []).append(payment)
+    for rows in payments_by_booking.values():
+        rows.sort(key=lambda p: (p.get("payment_date") or "", p.get("created_at") or ""))
+
+    def is_child_patient(patient, session_date):
+        if patient.get("is_minor") is True:
+            return True
+        dob = patient.get("date_of_birth")
+        if not dob:
+            return False
+        try:
+            birth_date = datetime.fromisoformat(str(dob).replace("Z", "+00:00")).date()
+            on_date = datetime.fromisoformat(str(session_date).replace("Z", "+00:00")).date()
+            age = on_date.year - birth_date.year - ((on_date.month, on_date.day) < (birth_date.month, birth_date.day))
+            return age < 18
+        except (TypeError, ValueError):
+            return False
+
     events = []
-    for b in bookings:
-        if b.get("payer_client_id") and b["payer_client_id"] != client_id:
+    for booking in bookings:
+        if booking.get("payer_client_id") and booking["payer_client_id"] != client_id:
             continue
-        state = b.get("status", "unknown")
-        billable = state in {"completed", "late_cancelled_billable"} or (state == "no_show" and b.get("cancellation_billing_status") == "billable")
-        session_payments = payments_by_booking.get(b.get("id"), [])
-        session_type = str(b.get("session_type") or "individual").lower()
-        hours = BillingService._billable_hour_counts([b]).get(BillingService._normalise_session_type(session_type), 1)
-        standard_rate = float(SESSION_RATES.get(BillingService._normalise_session_type(session_type), SESSION_RATES.get("individual", 0))) * hours
-        agreed_rate = float(session_payments[-1].get("negotiated_rate")) if session_payments else float(b.get("negotiated_rate") or standard_rate)
+        state = booking.get("status", "unknown")
+        # A no-show is billable unless an administrator explicitly recorded it as non-billable.
+        billable = (
+            state in {"completed", "late_cancelled_billable"}
+            or (state == "no_show" and booking.get("cancellation_billing_status") != "non_billable")
+        )
+        session_payments = payments_by_booking.get(booking.get("id"), [])
+        patient = patient_by_id.get(booking.get("client_id"), {})
+        child_rate = is_child_patient(patient, booking.get("starts_at") or "")
+        hourly_rate = 400.0 if child_rate else 500.0
+        hours_by_type = BillingService._billable_hour_counts([booking])
+        normalized_type = BillingService._normalise_session_type(str(booking.get("session_type") or "individual"))
+        hours = float(hours_by_type.get(normalized_type, 1) or 1)
+        standard_rate = round(hourly_rate * hours, 2)
+        agreed_rate = (
+            float(session_payments[-1].get("negotiated_rate"))
+            if session_payments and session_payments[-1].get("negotiated_rate") is not None
+            else float(booking.get("negotiated_rate") or standard_rate)
+        )
         paid_amount = round(sum(float(p.get("amount_paid") or 0) for p in session_payments), 2)
-        session_balance = max(0.0, round(agreed_rate - paid_amount, 2)) if agreed_rate else None
-        events.append({"date": str(b.get("starts_at") or "")[:10], "type": "session",
-            "booking_id": b.get("id"), "description": labels.get(state, state.replace("_", " ").title()), "client": names.get(b.get("client_id"), "Selected client"),
-            "session_type": b.get("session_type"), "status": state,
-            "billing_status": "Billable" if billable else "Not billed", "amount": agreed_rate if agreed_rate else None,
-            "negotiated_rate": agreed_rate if agreed_rate else None, "amount_paid": paid_amount,
-            "balance": session_balance, "payment_status": ("Paid" if session_balance == 0 else "Partially paid" if paid_amount else "Unpaid") if agreed_rate else "Not reconciled",
-            "notes": b.get("cancellation_reason") if state in {"cancelled", "late_cancelled_billable", "no_show"} else None})
+        session_balance = max(0.0, round(agreed_rate - paid_amount, 2)) if billable else None
+        events.append({
+            "date": str(booking.get("starts_at") or "")[:10],
+            "type": "session",
+            "booking_id": booking.get("id"),
+            "reference": booking.get("id"),
+            "description": labels.get(state, state.replace("_", " ").title()),
+            "client": names.get(booking.get("client_id"), "Selected client"),
+            "session_type": booking.get("session_type"),
+            "status": state,
+            "age_category": "Child" if child_rate else "Adult",
+            "hours": hours,
+            "hourly_rate": hourly_rate,
+            "billing_status": "Billable" if billable else "Not billable",
+            "amount": agreed_rate if billable else None,
+            "negotiated_rate": agreed_rate if billable else None,
+            "amount_paid": paid_amount,
+            "balance": session_balance,
+            "payment_status": ("Paid" if session_balance == 0 else "Partially paid" if paid_amount else "Unpaid") if billable else "Not billable",
+            "notes": booking.get("cancellation_reason") if state in {"cancelled", "late_cancelled_billable", "no_show"} else None
+        })
         for payment in session_payments:
-            events.append({"date": payment.get("payment_date") or "", "type": "payment",
-                "booking_id": b.get("id"), "description": f"Session payment — {labels.get(state, state)}",
-                "client": names.get(b.get("client_id"), "Selected client"), "status": "paid",
-                "billing_status": payment.get("reference") or "Payment received",
-                "amount": -float(payment.get("amount_paid") or 0), "notes": payment.get("notes")})
-    invoices = await db.invoices.find({"client_id": client_id, "payer_type": "private_client",
-        "billing_period_start": {"$lte": billing_period_end}, "billing_period_end": {"$gte": billing_period_start},
-        "status": {"$ne": "cancelled"}}, {"_id": 0}).to_list(1000)
-    for inv in invoices:
-        events.append({"date": str(inv.get("created_at") or inv.get("billing_period_end") or "")[:10],
-            "type": "invoice", "description": f"Invoice {inv.get('invoice_number', '')}", "client": "Account",
-            "status": inv.get("status"), "billing_status": str(inv.get("status", "")).title(),
-            "amount": float(inv.get("total") or 0), "notes": None})
-        if inv.get("paid_at") or inv.get("status") == "paid":
-            events.append({"date": str(inv.get("paid_at") or "")[:10], "type": "payment",
-                "description": f"Payment received — {inv.get('invoice_number', '')}", "client": "Account",
-                "status": "paid", "billing_status": "Payment", "amount": -float(inv.get("total") or 0), "notes": None})
-    events.sort(key=lambda e: (e["date"], e["type"]))
-    return {"payer_name": " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip(),
-        "period_start": billing_period_start, "period_end": billing_period_end,
-        "selected_clients": [names.get(pid, "Selected client") for pid in patient_ids], "events": events,
-        "totals": {"invoiced": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice"),
-            "payments": sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
-            "outstanding": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice") - sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
-            "billable_no_shows": sum(1 for e in events if e["description"] == "No-show session" and e["billing_status"] == "Billable"),
-            "session_charges": round(sum(float(e.get("negotiated_rate") or 0) for e in events if e["type"] == "session" and e["billing_status"] == "Billable"), 2),
-            "session_payments": round(sum(float(e.get("amount") or 0) * -1 for e in events if e["type"] == "payment" and e.get("booking_id")), 2)}}
+            events.append({
+                "date": payment.get("payment_date") or "",
+                "type": "payment",
+                "booking_id": booking.get("id"),
+                "reference": payment.get("reference"),
+                "description": f"Session payment — {labels.get(state, state)}",
+                "client": names.get(booking.get("client_id"), "Selected client"),
+                "status": "paid",
+                "billing_status": "Payment received",
+                "amount": -float(payment.get("amount_paid") or 0),
+                "notes": payment.get("notes")
+            })
+
+    invoices = await db.invoices.find({
+        "client_id": client_id,
+        "payer_type": "private_client",
+        "billing_period_start": {"$lte": billing_period_end},
+        "billing_period_end": {"$gte": billing_period_start},
+        "status": {"$ne": "cancelled"}
+    }, {"_id": 0}).to_list(1000)
+    for invoice in invoices:
+        events.append({
+            "date": str(invoice.get("created_at") or invoice.get("billing_period_end") or "")[:10],
+            "type": "invoice",
+            "reference": invoice.get("invoice_number"),
+            "description": f"Invoice {invoice.get('invoice_number', '')}",
+            "client": "Account",
+            "status": invoice.get("status"),
+            "billing_status": str(invoice.get("status", "")).replace("_", " ").title(),
+            "amount": float(invoice.get("total") or 0),
+            "notes": None
+        })
+        if invoice.get("paid_at") or invoice.get("status") == "paid":
+            events.append({
+                "date": str(invoice.get("paid_at") or "")[:10],
+                "type": "payment",
+                "reference": invoice.get("invoice_number"),
+                "description": f"Payment received — {invoice.get('invoice_number', '')}",
+                "client": "Account",
+                "status": "paid",
+                "billing_status": "Invoice payment",
+                "amount": -float(invoice.get("total") or 0),
+                "notes": None
+            })
+
+    events.sort(key=lambda event: (event.get("date") or "", 0 if event.get("type") in {"session", "invoice"} else 1))
+    invoiced_total = round(sum(float(e.get("amount") or 0) for e in events if e.get("type") == "invoice"), 2)
+    account_payments = round(sum(abs(float(e.get("amount") or 0)) for e in events if e.get("type") == "payment" and not e.get("booking_id")), 2)
+    session_charges = round(sum(float(e.get("amount") or 0) for e in events if e.get("type") == "session" and e.get("billing_status") == "Billable"), 2)
+    session_payments = round(sum(abs(float(e.get("amount") or 0)) for e in events if e.get("type") == "payment" and e.get("booking_id")), 2)
+    return {
+        "payer_name": " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip(),
+        "payer_email": payer.get("email"),
+        "payer_phone": payer.get("phone"),
+        "payer_address": payer.get("billing_address") or payer.get("location"),
+        "period_start": billing_period_start,
+        "period_end": billing_period_end,
+        "currency": "BWP",
+        "rate_schedule": {"adult_hourly": 500, "child_hourly": 400, "label": "Private client rates"},
+        "selected_clients": [names.get(pid, "Selected client") for pid in patient_ids],
+        "events": events,
+        "totals": {
+            "invoiced": invoiced_total,
+            "payments": account_payments,
+            "outstanding": round(invoiced_total - account_payments, 2),
+            "billable_no_shows": sum(1 for e in events if e.get("type") == "session" and e.get("description") == "No-show session" and e.get("billing_status") == "Billable"),
+            "session_charges": session_charges,
+            "session_payments": session_payments,
+            "session_outstanding": round(max(0.0, session_charges - session_payments), 2)
+        }
+    }
 
 @invoice_router.post("/invoices", status_code=status.HTTP_201_CREATED)
 async def create_draft_invoice(
