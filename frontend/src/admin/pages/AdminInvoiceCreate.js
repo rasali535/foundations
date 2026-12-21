@@ -487,6 +487,8 @@ const AdminInvoiceCreate = () => {
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Invoiced</span><p className="font-semibold">{statementData.totals.invoiced.toFixed(2)}</p></div>
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Payments received</span><p className="font-semibold">{statementData.totals.payments.toFixed(2)}</p></div>\n            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Outstanding balance</span><p className="font-semibold">{statementData.totals.outstanding.toFixed(2)}</p></div>
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Billable no-shows</span><p className="font-semibold">{statementData.totals.billable_no_shows}</p></div>
+            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Session charges (agreed rates)</span><p className="font-semibold">{(statementData.totals.session_charges || 0).toFixed(2)}</p></div>
+            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Session payments</span><p className="font-semibold">{(statementData.totals.session_payments || 0).toFixed(2)}</p></div>
           </div>
           <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="py-2">Date</th><th>Description / payment entry</th><th>Client</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>
             {statementData.events.map((event, index) => <tr key={index} className="border-b border-slate-100 align-top">
