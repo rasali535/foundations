@@ -160,8 +160,10 @@ class BillingService:
             linked_ids = {x.get("booking_id") for x in links if x.get("booking_id")}
         bookings = await db.bookings.find({
             "status": {"$in": ["completed", "late_cancelled_billable"]},
-            "payer_type": "private_client",
-            "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}],
+            "$and": [
+                {"$or": [{"payer_type": "private_client"}, {"payer_type": None}, {"payer_type": {"$exists": False}}]},
+                {"$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}]},
+            ],
         }, {"_id": 0}).to_list(50000)
         eligible = []
         for booking in bookings:
