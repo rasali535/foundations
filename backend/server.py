@@ -290,14 +290,6 @@ app.add_middleware(
     https_only=_IS_HTTPS,  # True in production HTTPS, False in local dev
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
-
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     origin = request.headers.get("origin")
@@ -317,6 +309,18 @@ async def add_security_headers(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+# Register CORS after the other user middleware so it is the outermost
+# application middleware. This ensures allowed-origin responses from the
+# security layer and handled API errors retain their CORS headers.
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+    max_age=600,
+)
 
 # ----------------- User Management & RBAC -----------------
 # Production user store starts empty and is populated strictly via explicit environment bootstrap or database.
