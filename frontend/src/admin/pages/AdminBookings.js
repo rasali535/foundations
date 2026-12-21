@@ -435,7 +435,9 @@ const AdminBookings = () => {
                     <tr key={booking.id} className="hover:bg-slate-50/80 transition">
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-slate-900 text-sm">{dt.date}</div>
-                        <div className="text-slate-500 text-[11px] font-medium">{dt.time} CAT</div>
+                        <div className="text-slate-500 text-[11px] font-medium">
+                          {dt.time}{booking.ends_at ? ` – ${formatSessionDateTime(booking.ends_at).time}` : ''} CAT
+                        </div>
                         {booking.booking_batch_id && (
                           <span className="text-[9px] font-semibold text-indigo-600 bg-indigo-50 px-1 py-0.2 rounded mt-0.5 inline-block">
                             Monthly Batch
