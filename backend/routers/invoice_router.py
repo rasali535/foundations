@@ -9,7 +9,8 @@ from models import (
     InvoiceItem,
     InvoicePreviewResponse,
     InvoiceCreateRequest,
-    InvoiceCancelRequest
+    InvoiceCancelRequest,
+    SESSION_RATES
 )
 from services.billing_service import BillingService
 from services.audit_service import AuditService
@@ -174,7 +175,10 @@ async def private_client_statement(
         state = b.get("status", "unknown")
         billable = state in {"completed", "late_cancelled_billable"} or (state == "no_show" and b.get("cancellation_billing_status") == "billable")
         session_payments = payments_by_booking.get(b.get("id"), [])
-        agreed_rate = float(session_payments[-1].get("negotiated_rate") or 0) if session_payments else float(b.get("negotiated_rate") or 0)
+        session_type = str(b.get("session_type") or "individual").lower()
+        hours = BillingService._billable_hour_counts([b]).get(BillingService._normalise_session_type(session_type), 1)
+        standard_rate = float(SESSION_RATES.get(BillingService._normalise_session_type(session_type), SESSION_RATES.get("individual", 0))) * hours
+        agreed_rate = float(session_payments[-1].get("negotiated_rate")) if session_payments else float(b.get("negotiated_rate") or standard_rate)
         paid_amount = round(sum(float(p.get("amount_paid") or 0) for p in session_payments), 2)
         session_balance = max(0.0, round(agreed_rate - paid_amount, 2)) if agreed_rate else None
         events.append({"date": str(b.get("starts_at") or "")[:10], "type": "session",
@@ -209,7 +213,9 @@ async def private_client_statement(
         "totals": {"invoiced": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice"),
             "payments": sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
             "outstanding": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice") - sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
-            "billable_no_shows": sum(1 for e in events if e["description"] == "No-show session" and e["billing_status"] == "Billable")}}
+            "billable_no_shows": sum(1 for e in events if e["description"] == "No-show session" and e["billing_status"] == "Billable"),
+            "session_charges": round(sum(float(e.get("negotiated_rate") or 0) for e in events if e["type"] == "session" and e["billing_status"] == "Billable"), 2),
+            "session_payments": round(sum(float(e.get("amount") or 0) * -1 for e in events if e["type"] == "payment" and e.get("booking_id")), 2)}}
 
 @invoice_router.post("/invoices", status_code=status.HTTP_201_CREATED)
 async def create_draft_invoice(
