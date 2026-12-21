@@ -315,15 +315,24 @@ class BillingService:
                 rate_key = session_type
             counts[rate_key] = counts.get(rate_key, 0) + duration_hours
 
+        # A negotiated "individual" override applies to every adult/child individual
+        # session and keeps the legacy single consolidated invoice line.
+        if "individual" in overrides:
+            individual_quantity = counts.pop("individual_adult", 0) + counts.pop("individual_child", 0)
+            if individual_quantity:
+                counts["individual"] = individual_quantity
+
         default_rates = {
             "individual_adult": Decimal("500.00"),
             "individual_child": Decimal("400.00"),
+            "individual": overrides.get("individual", Decimal("500.00")),
             "couple": Decimal("600.00"),
             "family": Decimal("600.00"),
         }
         descriptions = {
             "individual_adult": "Adult Individual Session",
             "individual_child": "Child Individual Session",
+            "individual": "Individual Sessions",
             "couple": "Couples Session",
             "family": "Family Session",
         }
