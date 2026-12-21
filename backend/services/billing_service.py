@@ -221,7 +221,13 @@ class BillingService:
                     and booking.get("cancellation_billing_status") != "non_billable"
                 )
             )
-            explicit_other_payer = booking.get("payer_client_id") and booking.get("payer_client_id") != payer_client_id
+            # A selected client's own self-attributed booking belongs on this payer's
+            # invoice when the admin explicitly selected that client. Only a genuinely
+            # unrelated third-party payer should block the booking.
+            explicit_booking_payer = booking.get("payer_client_id")
+            explicit_other_payer = explicit_booking_payer and explicit_booking_payer not in {
+                payer_client_id, booking.get("client_id")
+            }
             explicitly_selected = included_client_ids is not None and booking.get("client_id") in set(included_client_ids)
             payer_matches = resolved == payer_client_id or explicitly_selected
             if (
