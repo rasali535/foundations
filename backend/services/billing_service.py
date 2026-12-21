@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import io
 import logging
+import math
 import html
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -153,7 +154,7 @@ class BillingService:
                 minutes = (end - start).total_seconds() / 60
                 if minutes <= 0:
                     raise ValueError("Booking end must be after start")
-                hours = max(1, int((minutes + 59) // 60))
+                hours = max(1, math.ceil(minutes / 60))
             except (KeyError, TypeError, ValueError):
                 hours = 1
             counts[stype] = counts.get(stype, 0) + hours
@@ -773,8 +774,8 @@ class BillingService:
             [
                 Paragraph("Description", table_header_style),
                 Paragraph("Session Type", table_header_style),
-                Paragraph("Quantity", ParagraphStyle('HRight1', parent=table_header_style, alignment=TA_RIGHT)),
-                Paragraph(f"Rate ({safe(invoice.currency)})", ParagraphStyle('HRight2', parent=table_header_style, alignment=TA_RIGHT)),
+                Paragraph("Billable Hours", ParagraphStyle('HRight1', parent=table_header_style, alignment=TA_RIGHT)),
+                Paragraph(f"Hourly Rate ({safe(invoice.currency)})", ParagraphStyle('HRight2', parent=table_header_style, alignment=TA_RIGHT)),
                 Paragraph(f"Line Total ({safe(invoice.currency)})", ParagraphStyle('HRight3', parent=table_header_style, alignment=TA_RIGHT)),
             ]
         ]
