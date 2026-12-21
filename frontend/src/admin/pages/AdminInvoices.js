@@ -137,7 +137,7 @@ const AdminInvoices = () => {
             Corporate Invoices
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Session-based corporate billing for completed counselling services.
+            Hourly corporate billing for completed counselling services.
           </p>
         </div>
         <button
@@ -260,7 +260,7 @@ const AdminInvoices = () => {
                   <th className="px-5 py-3">Invoice Number</th>
                   <th className="px-5 py-3">Organisation</th>
                   <th className="px-5 py-3">Billing Period</th>
-                  <th className="px-5 py-3 text-center">Sessions</th>
+                  <th className="px-5 py-3 text-center">Billable Hours</th>
                   <th className="px-5 py-3 text-right">Amount</th>
                   <th className="px-5 py-3 text-center">Status</th>
                   <th className="px-5 py-3">Date Issued</th>
