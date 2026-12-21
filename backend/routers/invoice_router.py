@@ -53,6 +53,7 @@ async def preview_invoice(
     client_id: Optional[str] = Query(None, description="CRM payer ID for a private invoice"),
     billing_period_start: str = Query(..., description="YYYY-MM-DD"),
     billing_period_end: str = Query(..., description="YYYY-MM-DD"),
+    included_client_ids: Optional[List[str]] = Query(None),
     user: Dict = Depends(require_admin)
 ):
     """
@@ -60,10 +61,66 @@ async def preview_invoice(
     """
     db = get_db(request)
     if client_id and not organisation_id:
-        return await BillingService.preview_private_invoice(db, client_id, billing_period_start, billing_period_end)
+        return await BillingService.preview_private_invoice(db, client_id, billing_period_start, billing_period_end, included_client_ids)
     if organisation_id and not client_id:
         return await BillingService.preview_invoice(db, organisation_id, billing_period_start, billing_period_end)
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide exactly one of organisation_id or client_id.")
+
+@invoice_router.get("/invoices/private-statement")
+async def private_client_statement(
+    request: Request,
+    client_id: str = Query(...),
+    included_client_ids: List[str] = Query(...),
+    billing_period_start: str = Query(...),
+    billing_period_end: str = Query(...),
+    user: Dict = Depends(require_admin)
+):
+    """Account activity statement for one private payer and explicitly selected patient profiles."""
+    db = get_db(request)
+    payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0, "first_name": 1, "last_name": 1})
+    if not payer:
+        raise HTTPException(status_code=404, detail="Private billing payer not found")
+    patient_ids = list(set(included_client_ids) | {client_id})
+    patients = await db.crm_clients.find({"id": {"$in": patient_ids}}, {"_id": 0, "id": 1, "first_name": 1, "last_name": 1}).to_list(1000)
+    names = {p["id"]: " ".join(x for x in [p.get("first_name"), p.get("last_name")] if x).strip() for p in patients}
+    bookings = await db.bookings.find({
+        "client_id": {"$in": patient_ids},
+        "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}],
+        "starts_at": {"$gte": billing_period_start, "$lte": billing_period_end + "T23:59:59"}
+    }, {"_id": 0}).to_list(10000)
+    labels = {"completed": "Completed session", "no_show": "No-show session", "cancelled": "Cancelled appointment",
+              "late_cancelled_billable": "Late cancellation", "rescheduled": "Rescheduled appointment",
+              "confirmed": "Scheduled session", "pending": "Pending appointment"}
+    events = []
+    for b in bookings:
+        if b.get("payer_client_id") and b["payer_client_id"] != client_id:
+            continue
+        state = b.get("status", "unknown")
+        billable = state in {"completed", "late_cancelled_billable"} or (state == "no_show" and b.get("cancellation_billing_status") == "billable")
+        events.append({"date": str(b.get("starts_at") or "")[:10], "type": "session",
+            "description": labels.get(state, state.replace("_", " ").title()), "client": names.get(b.get("client_id"), "Selected client"),
+            "session_type": b.get("session_type"), "status": state,
+            "billing_status": "Billable" if billable else "Not billed", "amount": None,
+            "notes": b.get("cancellation_reason") if state in {"cancelled", "late_cancelled_billable", "no_show"} else None})
+    invoices = await db.invoices.find({"client_id": client_id, "payer_type": "private_client",
+        "billing_period_start": {"$lte": billing_period_end}, "billing_period_end": {"$gte": billing_period_start},
+        "status": {"$ne": "cancelled"}}, {"_id": 0}).to_list(1000)
+    for inv in invoices:
+        events.append({"date": str(inv.get("created_at") or inv.get("billing_period_end") or "")[:10],
+            "type": "invoice", "description": f"Invoice {inv.get('invoice_number', '')}", "client": "Account",
+            "status": inv.get("status"), "billing_status": str(inv.get("status", "")).title(),
+            "amount": float(inv.get("total") or 0), "notes": None})
+        if inv.get("paid_at") or inv.get("status") == "paid":
+            events.append({"date": str(inv.get("paid_at") or "")[:10], "type": "payment",
+                "description": f"Payment received — {inv.get('invoice_number', '')}", "client": "Account",
+                "status": "paid", "billing_status": "Payment", "amount": -float(inv.get("total") or 0), "notes": None})
+    events.sort(key=lambda e: (e["date"], e["type"]))
+    return {"payer_name": " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip(),
+        "period_start": billing_period_start, "period_end": billing_period_end,
+        "selected_clients": [names.get(pid, "Selected client") for pid in patient_ids], "events": events,
+        "totals": {"invoiced": sum(float(e.get("amount") or 0) for e in events if e["type"] == "invoice"),
+            "payments": sum(abs(float(e.get("amount") or 0)) for e in events if e["type"] == "payment"),
+            "billable_no_shows": sum(1 for e in events if e["description"] == "No-show session" and e["billing_status"] == "Billable")}}
 
 @invoice_router.post("/invoices", status_code=status.HTTP_201_CREATED)
 async def create_draft_invoice(
@@ -80,7 +137,7 @@ async def create_draft_invoice(
             db=db, client_id=payload.client_id, start_date=payload.billing_period_start,
             end_date=payload.billing_period_end, due_date=payload.due_date,
             invoice_notes=payload.invoice_notes, actor_user_id=user.get("user_id"), actor_name=user.get("name"),
-            custom_rates=payload.custom_rates
+            custom_rates=payload.custom_rates, included_client_ids=payload.included_client_ids
         )
     elif payload.organisation_id and not payload.client_id:
         invoice, items = await BillingService.create_draft_invoice(
