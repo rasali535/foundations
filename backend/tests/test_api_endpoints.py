@@ -237,3 +237,27 @@ async def test_public_availability_provider_failure_returns_cors_503(test_app, m
         "Live booking availability is temporarily unavailable. Please try again shortly."
     )
     assert res.headers.get("access-control-allow-origin") == "https://academyfoundations.com"
+
+
+@pytest.mark.asyncio
+async def test_admin_auth_preflight_and_unauthenticated_response_include_cors(test_app):
+    origin = "https://academyfoundations.com"
+    transport = ASGITransport(app=test_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        preflight = await ac.options(
+            "/api/login",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == origin
+        assert preflight.headers.get("access-control-allow-credentials") == "true"
+        assert "POST" in preflight.headers.get("access-control-allow-methods", "")
+
+        me = await ac.get("/api/me", headers={"Origin": origin})
+        assert me.status_code == 401
+        assert me.headers.get("access-control-allow-origin") == origin
+        assert me.headers.get("access-control-allow-credentials") == "true"
