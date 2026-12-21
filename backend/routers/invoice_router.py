@@ -93,7 +93,8 @@ async def create_draft_invoice(
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Provide exactly one of organisation_id or client_id.")
     return {
-        # Keep the private payer reference internal; never expose CRM IDs in invoice APIs.\n        "invoice": invoice.model_dump(exclude={"client_id"}),
+        # Keep the private payer reference internal; never expose CRM IDs in invoice APIs.
+        "invoice": invoice.model_dump(exclude={"client_id"}),
         "items": [it.model_dump() for it in items]
     }
 
