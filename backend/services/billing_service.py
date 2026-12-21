@@ -211,7 +211,8 @@ class BillingService:
     @staticmethod
     async def create_private_draft_invoice(db: AsyncIOMotorDatabase, client_id: str, start_date: str, end_date: str,
                                            due_date: Optional[str] = None, invoice_notes: Optional[str] = None,
-                                           actor_user_id: Optional[str] = None, actor_name: Optional[str] = None) -> Tuple[Invoice, List[InvoiceItem]]:
+                                           actor_user_id: Optional[str] = None, actor_name: Optional[str] = None,
+                                           custom_rates: Optional[Dict[str, float]] = None) -> Tuple[Invoice, List[InvoiceItem]]:
         payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0})
         if not payer:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
@@ -220,7 +221,8 @@ class BillingService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="No eligible uninvoiced private sessions found for this client and billing period.")
         counts = BillingService._billable_hour_counts(sessions)
-        previews, subtotal, total, total_sessions = BillingService.calculate_totals(counts)
+        rate_map = BillingService._private_custom_rates(custom_rates)
+        previews, subtotal, total, total_sessions = BillingService.calculate_totals(counts, rates=rate_map)
         profile = await BillingService._invoice_profile(db)
         if not due_date:
             due_date = (datetime.now(timezone.utc) + __import__("datetime").timedelta(days=30)).date().isoformat()
@@ -254,6 +256,24 @@ class BillingService:
             actor_name=actor_name, metadata={"invoice_id": invoice.id, "invoice_number": invoice.invoice_number,
             "client_id": client_id, "total_sessions": total_sessions, "total_amount": float(total)})
         return invoice, items
+
+    @staticmethod
+    def _private_custom_rates(custom_rates: Optional[Dict[str, float]]) -> Optional[Dict[str, Decimal]]:
+        if not custom_rates:
+            return None
+        allowed = {"individual", "couple", "family"}
+        if set(custom_rates) - allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported private invoice rate type.")
+        rates: Dict[str, Decimal] = {}
+        for session_type, value in custom_rates.items():
+            try:
+                rate = Decimal(str(value))
+            except Exception:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid {session_type} rate.")
+            if not rate.is_finite() or rate < 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{session_type.capitalize()} rate must be a non-negative amount.")
+            rates[session_type] = rate.quantize(Decimal("0.01"))
+        return rates
 
     @staticmethod
     def _normalise_session_type(value: Any) -> str:
