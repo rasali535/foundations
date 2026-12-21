@@ -840,6 +840,7 @@ class InvoiceCreateRequest(BaseModel):
     billing_phone: Optional[str] = None
     billing_address: Optional[str] = None
     invoice_notes: Optional[str] = None
+    custom_rates: Optional[Dict[str, float]] = None
 
 class InvoiceCancelRequest(BaseModel):
     reason: Optional[str] = "Cancelled by admin"
