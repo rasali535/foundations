@@ -79,7 +79,8 @@ async def create_draft_invoice(
         invoice, items = await BillingService.create_private_draft_invoice(
             db=db, client_id=payload.client_id, start_date=payload.billing_period_start,
             end_date=payload.billing_period_end, due_date=payload.due_date,
-            invoice_notes=payload.invoice_notes, actor_user_id=user.get("user_id"), actor_name=user.get("name")
+            invoice_notes=payload.invoice_notes, actor_user_id=user.get("user_id"), actor_name=user.get("name"),
+            custom_rates=payload.custom_rates
         )
     elif payload.organisation_id and not payload.client_id:
         invoice, items = await BillingService.create_draft_invoice(
