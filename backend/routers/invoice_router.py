@@ -214,7 +214,7 @@ async def download_invoice_pdf(
     items_docs = await db.invoice_items.find({"invoice_id": invoice_id}, {"_id": 0}).to_list(100)
     items = [InvoiceItem(**it) for it in items_docs]
     invoice = Invoice(**invoice_doc)
-    org = await db.organisations.find_one({"id": invoice.organisation_id}, {"_id": 0})
+    org = await db.organisations.find_one({"id": invoice.organisation_id}, {"_id": 0}) if invoice.organisation_id else None
 
     pdf_bytes = BillingService.generate_invoice_pdf(invoice, items, org)
 
