@@ -332,8 +332,8 @@ const AdminInvoiceCreate = () => {
                     <tr>
                       <th className="px-4 py-3">Description</th>
                       <th className="px-4 py-3 text-center">Session Type</th>
-                      <th className="px-4 py-3 text-center">Quantity</th>
-                      <th className="px-4 py-3 text-right">Fixed Rate</th>
+                      <th className="px-4 py-3 text-center">Billable Hours</th>
+                      <th className="px-4 py-3 text-right">Hourly Rate</th>
                       <th className="px-4 py-3 text-right">Line Total</th>
                     </tr>
                   </thead>
@@ -361,7 +361,7 @@ const AdminInvoiceCreate = () => {
                   <tfoot className="bg-slate-50 font-bold border-t border-slate-200 text-slate-900">
                     <tr>
                       <td colSpan="2" className="px-4 py-3 text-right uppercase text-xs tracking-wider">
-                        Total Sessions & Estimated Amount
+                        Total Billable Hours & Estimated Amount
                       </td>
                       <td className="px-4 py-3 text-center font-black text-emerald-700">
                         {previewData.total_sessions}

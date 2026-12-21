@@ -43,6 +43,8 @@ const AdminBookings = () => {
   const [rescheduleModalOpen, setRescheduleModalOpen] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [amendModalOpen, setAmendModalOpen] = useState(false);
+  const [timeEditModalOpen, setTimeEditModalOpen] = useState(false);
+  const [timeEditForm, setTimeEditForm] = useState({ starts_at: '', ends_at: '', reason: '' });
   const [amendForm, setAmendForm] = useState({ session_type: 'individual', reason: '' });
   const [selectedBooking, setSelectedBooking] = useState(null);
 
@@ -267,6 +269,27 @@ const AdminBookings = () => {
     }
   };
 
+  const handleTimeEditSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedBooking) return;
+    setActionError('');
+    setActionLoading(true);
+    try {
+      await api.patch(`/bookings/${selectedBooking.id}/times`, {
+        starts_at: catInputToIso(timeEditForm.starts_at),
+        ends_at: catInputToIso(timeEditForm.ends_at),
+        reason: timeEditForm.reason
+      });
+      setTimeEditModalOpen(false);
+      setSelectedBooking(null);
+      await fetchBookings(page);
+    } catch (err) {
+      setActionError(err.response?.data?.detail || 'Failed to update booking times.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   // Status Update Submit
   const handleStatusSubmit = async (e) => {
     e.preventDefault();
@@ -412,7 +435,9 @@ const AdminBookings = () => {
                     <tr key={booking.id} className="hover:bg-slate-50/80 transition">
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-slate-900 text-sm">{dt.date}</div>
-                        <div className="text-slate-500 text-[11px] font-medium">{dt.time} CAT</div>
+                        <div className="text-slate-500 text-[11px] font-medium">
+                          {dt.time}{booking.ends_at ? ` – ${formatSessionDateTime(booking.ends_at).time}` : ''} CAT
+                        </div>
                         {booking.booking_batch_id && (
                           <span className="text-[9px] font-semibold text-indigo-600 bg-indigo-50 px-1 py-0.2 rounded mt-0.5 inline-block">
                             Monthly Batch
@@ -514,6 +539,20 @@ const AdminBookings = () => {
                                 Decline and request reschedule
                               </button>
                             </>
+                          )}
+                          {['admin', 'super_admin', 'clinical_admin'].includes(user?.role) && (
+                            <button type="button" onClick={() => {
+                              setSelectedBooking(booking);
+                              setTimeEditForm({
+                                starts_at: booking.starts_at.substring(0, 16),
+                                ends_at: booking.ends_at.substring(0, 16),
+                                reason: ''
+                              });
+                              setActionError('');
+                              setTimeEditModalOpen(true);
+                            }} className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold rounded-lg transition">
+                              Edit Times
+                            </button>
                           )}
                           {['admin', 'super_admin', 'clinical_admin'].includes(user?.role) && ['pending', 'confirmed'].includes(booking.status) && (
                             <button type="button" onClick={() => {
@@ -864,6 +903,41 @@ const AdminBookings = () => {
                 >
                   {actionLoading ? 'Pre-Checking & Booking...' : 'Confirm Multi-Booking Batch'}
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-only billing duration correction */}
+      {timeEditModalOpen && selectedBooking && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="font-bold text-slate-900 text-base">Edit Booking Times</h3>
+              <button type="button" onClick={() => setTimeEditModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-600 rounded"><X className="w-5 h-5" /></button>
+            </div>
+            {actionError && <div className="mx-5 mt-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs">{actionError}</div>}
+            <form onSubmit={handleTimeEditSubmit} className="p-5 space-y-4">
+              <p className="text-xs text-slate-600">Correct the actual session start and end for <strong>{selectedBooking.client_name}</strong>. The invoice will calculate whole billable hours from this duration.</p>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Start time</label>
+                <input required type="datetime-local" value={timeEditForm.starts_at} onChange={e => setTimeEditForm({ ...timeEditForm, starts_at: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">End time</label>
+                <input required type="datetime-local" value={timeEditForm.ends_at} onChange={e => setTimeEditForm({ ...timeEditForm, ends_at: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Reason for correction *</label>
+                <textarea required minLength={3} maxLength={500} value={timeEditForm.reason} onChange={e => setTimeEditForm({ ...timeEditForm, reason: e.target.value })} placeholder="e.g. Session ran 30 minutes over the booked hour" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs min-h-20" />
+              </div>
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
+                Every started additional hour is billed as a full hour. Draft invoices must be cancelled and regenerated before changing linked bookings; issued and paid invoices remain locked.
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onClick={() => setTimeEditModalOpen(false)} className="px-4 py-2 border border-slate-200 text-slate-600 text-xs font-semibold rounded-lg">Cancel</button>
+                <button type="submit" disabled={actionLoading || !timeEditForm.reason.trim() || new Date(timeEditForm.ends_at) <= new Date(timeEditForm.starts_at)} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg disabled:opacity-50">{actionLoading ? 'Saving...' : 'Save Booking Times'}</button>
               </div>
             </form>
           </div>

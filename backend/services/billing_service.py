@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import io
 import logging
+import math
 import html
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -142,6 +143,24 @@ class BillingService:
         return eligible_bookings
 
     @staticmethod
+    def _billable_hour_counts(bookings: List[Dict[str, Any]]) -> Dict[str, int]:
+        """Round each booking duration up to whole billable hours, grouped by session type."""
+        counts: Dict[str, int] = {}
+        for booking in bookings:
+            stype = str(booking.get("session_type", "individual")).lower().strip()
+            try:
+                start = datetime.fromisoformat(str(booking["starts_at"]).replace("Z", "+00:00"))
+                end = datetime.fromisoformat(str(booking["ends_at"]).replace("Z", "+00:00"))
+                minutes = (end - start).total_seconds() / 60
+                if minutes <= 0:
+                    raise ValueError("Booking end must be after start")
+                hours = max(1, math.ceil(minutes / 60))
+            except (KeyError, TypeError, ValueError):
+                hours = 1
+            counts[stype] = counts.get(stype, 0) + hours
+        return counts
+
+    @staticmethod
     def _organisation_rates(org: Dict[str, Any]) -> Dict[str, Decimal]:
         return {
             "individual": Decimal(str(org.get("rate_individual"))) if org.get("rate_individual") is not None else SESSION_RATES["individual"],
@@ -218,10 +237,7 @@ class BillingService:
             db, organisation_id, start_date, end_date
         )
 
-        counts: Dict[str, int] = {}
-        for s in eligible_sessions:
-            stype = str(s.get("session_type", "individual")).lower().strip()
-            counts[stype] = counts.get(stype, 0) + 1
+        counts = BillingService._billable_hour_counts(eligible_sessions)
 
         rates = BillingService._organisation_rates(org)
         items, subtotal, total, total_sessions = BillingService.calculate_totals(counts, rates=rates)
@@ -271,10 +287,7 @@ class BillingService:
                 detail="No eligible completed uninvoiced sessions found for this organisation and billing period."
             )
 
-        counts: Dict[str, int] = {}
-        for s in eligible_sessions:
-            stype = str(s.get("session_type", "individual")).lower().strip()
-            counts[stype] = counts.get(stype, 0) + 1
+        counts = BillingService._billable_hour_counts(eligible_sessions)
 
         rates = BillingService._organisation_rates(org)
         items_preview, subtotal, total, total_sessions = BillingService.calculate_totals(counts, rates=rates)
@@ -761,8 +774,8 @@ class BillingService:
             [
                 Paragraph("Description", table_header_style),
                 Paragraph("Session Type", table_header_style),
-                Paragraph("Quantity", ParagraphStyle('HRight1', parent=table_header_style, alignment=TA_RIGHT)),
-                Paragraph(f"Rate ({safe(invoice.currency)})", ParagraphStyle('HRight2', parent=table_header_style, alignment=TA_RIGHT)),
+                Paragraph("Billable Hours", ParagraphStyle('HRight1', parent=table_header_style, alignment=TA_RIGHT)),
+                Paragraph(f"Hourly Rate ({safe(invoice.currency)})", ParagraphStyle('HRight2', parent=table_header_style, alignment=TA_RIGHT)),
                 Paragraph(f"Line Total ({safe(invoice.currency)})", ParagraphStyle('HRight3', parent=table_header_style, alignment=TA_RIGHT)),
             ]
         ]

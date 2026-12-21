@@ -37,6 +37,12 @@ class BookingAmendmentRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
 
 
+class BookingTimeEditRequest(BaseModel):
+    starts_at: str
+    ends_at: str
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
 class WhatsAppInboundMessage(BaseModel):
     sender: str = Field(..., min_length=8, max_length=32)
     text: str = Field(..., min_length=1, max_length=4096)
@@ -503,6 +509,52 @@ async def reschedule_booking(
     if err:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err)
     return booking
+
+
+@booking_router.patch("/{booking_id}/times", response_model=Booking)
+async def edit_booking_times(
+    booking_id: str,
+    payload: BookingTimeEditRequest,
+    request: Request,
+    user: Dict = Depends(require_staff_or_therapist),
+):
+    """Admin-only correction of actual booking start/end times for accurate billing."""
+    if user.get("role") not in ("admin", "super_admin", "clinical_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator permissions required")
+    try:
+        start = datetime.fromisoformat(payload.starts_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(payload.ends_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Start and end times must be valid ISO timestamps")
+    if end <= start:
+        raise HTTPException(status_code=400, detail="End time must be after start time")
+    db = get_db(request)
+    booking = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.get("active_invoice_id"):
+        invoice = await db.invoices.find_one({"id": booking["active_invoice_id"]}, {"_id": 0, "status": 1})
+        if invoice and invoice.get("status") in ("issued", "paid"):
+            raise HTTPException(status_code=409, detail="Issued or paid invoice is locked. Cancel or resolve it before editing booking times.")
+        if invoice and invoice.get("status") == "draft":
+            raise HTTPException(status_code=409, detail="Cancel the draft invoice before editing booking times, then regenerate it.")
+    now = now_iso()
+    await db.bookings.update_one(
+        {"id": booking_id},
+        {"$set": {"starts_at": start.isoformat(), "ends_at": end.isoformat(), "updated_at": now,
+                  "billing_time_edit_reason": payload.reason,
+                  "billing_time_edited_by": user.get("user_id"),
+                  "billing_time_edited_at": now}}
+    )
+    await AuditService.log_activity(
+        db=db, action="booking_times_edited", actor_user_id=user.get("user_id"),
+        actor_name=user.get("name"),
+        metadata={"booking_id": booking_id, "old_starts_at": booking.get("starts_at"),
+                  "old_ends_at": booking.get("ends_at"), "new_starts_at": start.isoformat(),
+                  "new_ends_at": end.isoformat(), "reason": payload.reason}
+    )
+    updated = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
+    return Booking(**updated)
 
 
 @booking_router.post("/{booking_id}/status", response_model=Booking)
