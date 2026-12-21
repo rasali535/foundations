@@ -134,8 +134,19 @@ async def lifespan(app: FastAPI):
         # Persist the Render-provisioned bootstrap administrator. These credentials
         # are the production recovery path and must survive process restarts instead
         # of existing only in the in-memory USERS_DB cache.
-        bootstrap_email = (os.environ.get("FCA_BOOTSTRAP_ADMIN_EMAIL") or "").strip().lower()
-        bootstrap_password = (os.environ.get("FCA_BOOTSTRAP_ADMIN_PASSWORD") or "").strip()
+        # Support the original Render variable names as backward-compatible
+        # aliases. Existing production services may still define ADMIN_USER and
+        # ADMIN_PASSWORD rather than the newer FCA_BOOTSTRAP_* names.
+        bootstrap_email = (
+            os.environ.get("FCA_BOOTSTRAP_ADMIN_EMAIL")
+            or os.environ.get("ADMIN_USER")
+            or ""
+        ).strip().lower()
+        bootstrap_password = (
+            os.environ.get("FCA_BOOTSTRAP_ADMIN_PASSWORD")
+            or os.environ.get("ADMIN_PASSWORD")
+            or ""
+        ).strip()
         if bootstrap_email and bootstrap_password:
             bootstrap_hash = bcrypt.hashpw(
                 bootstrap_password.encode("utf-8"), bcrypt.gensalt()
