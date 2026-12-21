@@ -179,8 +179,16 @@ class BillingService:
                 {"id": booking.get("client_id")},
                 {"_id": 0, "billing_client_id": 1, "primary_guardian_id": 1}
             )
-            resolved = (booking.get("payer_client_id") or (patient or {}).get("billing_client_id")
-                        or (patient or {}).get("primary_guardian_id") or booking.get("client_id"))
+            # Prefer explicit booking payer/guardian attribution, then CRM billing
+            # relationships. This rolls a payer's own sessions and linked adult/minor
+            # patient profiles into the same invoice.
+            resolved = (
+                booking.get("payer_client_id")
+                or booking.get("guardian_client_id")
+                or (patient or {}).get("billing_client_id")
+                or (patient or {}).get("primary_guardian_id")
+                or booking.get("client_id")
+            )
             if resolved == payer_client_id:
                 eligible.append(booking)
         return eligible
