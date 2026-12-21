@@ -20,6 +20,9 @@ const AdminInvoiceCreate = () => {
   const [privateClientSearch, setPrivateClientSearch] = useState('');
   const [payerType, setPayerType] = useState('organisation');
   const [clientId, setClientId] = useState('');
+  const [includedClientIds, setIncludedClientIds] = useState([]);
+  const [statementData, setStatementData] = useState(null);
+  const [statementLoading, setStatementLoading] = useState(false);
   const [loadingOrgs, setLoadingOrgs] = useState(true);
   const [loadingPrivateClients, setLoadingPrivateClients] = useState(true);
   const [privateClientsError, setPrivateClientsError] = useState('');
@@ -128,7 +131,8 @@ const AdminInvoiceCreate = () => {
         params: {
           ...(payerType === 'organisation' ? { organisation_id: organisationId } : { client_id: clientId }),
           billing_period_start: startDate,
-          billing_period_end: endDate
+          billing_period_end: endDate,
+          ...(payerType === 'private_client' ? { included_client_ids: includedClientIds } : {})
         }
       });
       setPreviewData(res.data);
@@ -156,6 +160,7 @@ const AdminInvoiceCreate = () => {
         billing_phone: billingPhone || undefined,
         billing_address: billingAddress || undefined,
         invoice_notes: invoiceNotes || undefined,
+        ...(payerType === 'private_client' ? { included_client_ids: includedClientIds } : {}),
         ...(payerType === 'private_client' && Object.entries(privateRateOverrides).some(([_, value]) => value !== '' && Number.isFinite(Number(value))) ? { custom_rates: Object.fromEntries(Object.entries(privateRateOverrides).filter(([_, value]) => value !== '' && Number.isFinite(Number(value))).map(([key, value]) => [key, Number(value)])) } : {})
       };
       const res = await api.post('/invoices', payload);
@@ -164,6 +169,22 @@ const AdminInvoiceCreate = () => {
     } catch (err) {
       setCreateError(err.response?.data?.detail || 'Failed to generate draft invoice.');
       setCreating(false);
+    }
+  };
+
+  const handleGenerateStatement = async () => {
+    if (!clientId || !startDate || !endDate) return;
+    setStatementLoading(true);
+    setStatementData(null);
+    try {
+      const params = new URLSearchParams({ client_id: clientId, billing_period_start: startDate, billing_period_end: endDate });
+      [...new Set([clientId, ...includedClientIds])].forEach(id => params.append('included_client_ids', id));
+      const res = await api.get(`/invoices/private-statement?${params.toString()}`);
+      setStatementData(res.data);
+    } catch (err) {
+      setPreviewError(err.response?.data?.detail || 'Failed to generate client statement.');
+    } finally {
+      setStatementLoading(false);
     }
   };
 
@@ -290,7 +311,29 @@ const AdminInvoiceCreate = () => {
                 Could not load CRM payers: {privateClientsError}
               </p>
             )}
-            <p className="text-xs text-slate-500 mt-1">One invoice includes eligible sessions for this payer and all linked adult/child CRM patient profiles. The invoice is addressed to the selected payer.</p>
+            <p className="text-xs text-slate-500 mt-1">Choose the CRM patient profiles whose sessions and account activity should be included. The selected payer remains responsible for payment.</p>
+            {clientId && (
+              <div className="mt-3 rounded-lg border border-slate-200 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-semibold text-slate-800">Clients included</p>
+                  <span className="text-xs text-slate-500">{includedClientIds.length} additional selected</span>
+                </div>
+                <input value={privateClientSearch} onChange={e => setPrivateClientSearch(e.target.value)} placeholder="Search CRM clients to add..." className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm" />
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                  {privateClients.filter(c => c.id !== clientId && [c.first_name, c.last_name, c.email, c.client_number].some(v => String(v || '').toLowerCase().includes(privateClientSearch.trim().toLowerCase()))).map(c => (
+                    <label key={c.id} className="flex items-center gap-2 py-2 text-sm">
+                      <input type="checkbox" checked={includedClientIds.includes(c.id)} onChange={e => setIncludedClientIds(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />
+                      <span>{c.first_name} {c.last_name}{c.client_number ? ` (${c.client_number})` : ''}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            {clientId && (
+              <button type="button" onClick={handleGenerateStatement} disabled={statementLoading || !startDate || !endDate} className="mt-3 inline-flex items-center gap-2 px-3 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 disabled:opacity-50">
+                <FileText className="w-4 h-4" /> {statementLoading ? 'Preparing statement...' : 'Generate account statement'}
+              </button>
+            )}
           </div>
 
           <div>
@@ -400,6 +443,23 @@ const AdminInvoiceCreate = () => {
         </div>
       </div>
 
+      {statementData && (
+        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div><h2 className="text-base font-semibold">Client account statement</h2><p className="text-xs text-slate-500">{statementData.payer_name} · {statementData.period_start} to {statementData.period_end}</p></div>
+            <button type="button" onClick={() => window.print()} className="px-3 py-2 border rounded-lg text-sm">Print / Save PDF</button>
+          </div>
+          <p className="text-xs text-slate-500">Selected clients: {statementData.selected_clients.join(', ')}</p>
+          <div className="grid grid-cols-3 gap-3 text-sm">
+            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Invoiced</span><p className="font-semibold">{statementData.totals.invoiced.toFixed(2)}</p></div>
+            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Payments received</span><p className="font-semibold">{statementData.totals.payments.toFixed(2)}</p></div>
+            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Billable no-shows</span><p className="font-semibold">{statementData.totals.billable_no_shows}</p></div>
+          </div>
+          <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="py-2">Date</th><th>Description</th><th>Client</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>
+            {statementData.events.map((event, index) => <tr key={index} className="border-b border-slate-100"><td className="py-2">{event.date}</td><td>{event.description}{event.notes ? <span className="block text-xs text-slate-500">{event.notes}</span> : null}</td><td>{event.client}</td><td>{event.billing_status}</td><td className="text-right">{event.amount == null ? '—' : event.amount.toFixed(2)}</td></tr>)}
+          </tbody></table></div>
+        </div>
+      )}
       {previewError && (
         <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-sm flex items-start gap-2.5">
           <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
