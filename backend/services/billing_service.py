@@ -143,6 +143,109 @@ class BillingService:
         return eligible_bookings
 
     @staticmethod
+    async def get_uninvoiced_private_sessions(db: AsyncIOMotorDatabase, payer_client_id: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Return billable private bookings for one payer; corporate-attributed bookings are never included."""
+        payer = await db.crm_clients.find_one({"id": payer_client_id}, {"_id": 0})
+        if not payer:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
+        active_ids = [d.get("id") for d in await db.invoices.find(
+            {"client_id": payer_client_id, "payer_type": "private_client", "status": {"$in": ["draft", "issued", "paid"]}},
+            {"id": 1, "_id": 0}
+        ).to_list(10000) if d.get("id")]
+        linked_ids = set()
+        if active_ids:
+            links = await db.invoice_booking_links.find(
+                {"invoice_id": {"$in": active_ids}}, {"booking_id": 1, "_id": 0}
+            ).to_list(50000)
+            linked_ids = {x.get("booking_id") for x in links if x.get("booking_id")}
+        bookings = await db.bookings.find({
+            "status": {"$in": ["completed", "late_cancelled_billable"]},
+            "payer_type": "private_client",
+            "$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}],
+        }, {"_id": 0}).to_list(50000)
+        eligible = []
+        for booking in bookings:
+            day = str(booking.get("starts_at") or "")[:10]
+            if not day or day < start_date or day > end_date or booking.get("id") in linked_ids:
+                continue
+            active_id = booking.get("active_invoice_id")
+            if active_id and await db.invoices.find_one(
+                {"id": active_id, "status": {"$in": ["draft", "issued", "paid"]}}, {"id": 1}
+            ):
+                continue
+            patient = await db.crm_clients.find_one(
+                {"id": booking.get("client_id")},
+                {"_id": 0, "billing_client_id": 1, "primary_guardian_id": 1}
+            )
+            resolved = (booking.get("payer_client_id") or (patient or {}).get("billing_client_id")
+                        or (patient or {}).get("primary_guardian_id") or booking.get("client_id"))
+            if resolved == payer_client_id:
+                eligible.append(booking)
+        return eligible
+
+    @staticmethod
+    async def preview_private_invoice(db: AsyncIOMotorDatabase, client_id: str, start_date: str, end_date: str) -> InvoicePreviewResponse:
+        payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0})
+        if not payer:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
+        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date)
+        counts = BillingService._billable_hour_counts(sessions)
+        items, subtotal, total, total_sessions = BillingService.calculate_totals(counts)
+        name = " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip() or "Private Client"
+        return InvoicePreviewResponse(
+            client_id=client_id, payer_type="private_client", organisation_name=name,
+            billing_period_start=start_date, billing_period_end=end_date, currency=DEFAULT_CURRENCY,
+            items=items, total_sessions=total_sessions, subtotal=float(subtotal), total=float(total)
+        )
+
+    @staticmethod
+    async def create_private_draft_invoice(db: AsyncIOMotorDatabase, client_id: str, start_date: str, end_date: str,
+                                           due_date: Optional[str] = None, invoice_notes: Optional[str] = None,
+                                           actor_user_id: Optional[str] = None, actor_name: Optional[str] = None) -> Tuple[Invoice, List[InvoiceItem]]:
+        payer = await db.crm_clients.find_one({"id": client_id}, {"_id": 0})
+        if not payer:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Private billing client not found")
+        sessions = await BillingService.get_uninvoiced_private_sessions(db, client_id, start_date, end_date)
+        if not sessions:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="No eligible uninvoiced private sessions found for this client and billing period.")
+        counts = BillingService._billable_hour_counts(sessions)
+        previews, subtotal, total, total_sessions = BillingService.calculate_totals(counts)
+        profile = await BillingService._invoice_profile(db)
+        if not due_date:
+            due_date = (datetime.now(timezone.utc) + __import__("datetime").timedelta(days=30)).date().isoformat()
+        name = " ".join(x for x in [payer.get("first_name"), payer.get("last_name")] if x).strip() or "Private Client"
+        invoice = Invoice(
+            invoice_number=await BillingService.get_next_invoice_number(db, int(start_date[:4]) if start_date[:4].isdigit() else datetime.now(timezone.utc).year),
+            organisation_id=None, organisation_name=name, client_id=client_id, payer_type="private_client",
+            billing_period_start=start_date, billing_period_end=end_date, currency=DEFAULT_CURRENCY,
+            subtotal=float(subtotal), total=float(total), total_sessions=total_sessions, status="draft",
+            due_date=due_date, created_by=actor_user_id, invoice_notes=invoice_notes,
+            issuer_details=profile.model_dump(),
+            bill_to_details={"name": name, "email": payer.get("email"), "phone": payer.get("phone"),
+                             "address": payer.get("billing_address") or payer.get("location")},
+            created_at=now_iso(), updated_at=now_iso()
+        )
+        items = [InvoiceItem(invoice_id=invoice.id, session_type=x.session_type, description=x.description,
+                             quantity=x.quantity, unit_price=x.unit_price, line_total=x.line_total, created_at=now_iso())
+                 for x in previews]
+        links = [InvoiceBookingLink(invoice_id=invoice.id, booking_id=b["id"],
+                                    session_type=str(b.get("session_type", "individual")),
+                                    starts_at=b.get("starts_at"), created_at=now_iso())
+                 for b in sessions if b.get("id")]
+        await db.invoices.insert_one(invoice.model_dump())
+        if items:
+            await db.invoice_items.insert_many([x.model_dump() for x in items])
+        if links:
+            await db.invoice_booking_links.insert_many([x.model_dump() for x in links])
+            await db.bookings.update_many({"id": {"$in": [x.booking_id for x in links]}},
+                                          {"$set": {"active_invoice_id": invoice.id, "updated_at": now_iso()}})
+        await AuditService.log_activity(db=db, action="private_invoice_created", actor_user_id=actor_user_id,
+            actor_name=actor_name, metadata={"invoice_id": invoice.id, "invoice_number": invoice.invoice_number,
+            "client_id": client_id, "total_sessions": total_sessions, "total_amount": float(total)})
+        return invoice, items
+
+    @staticmethod
     def _normalise_session_type(value: Any) -> str:
         """Map legacy singular/plural session labels to the canonical billing categories."""
         raw = str(value or "individual").strip().lower().replace("-", "_").replace(" ", "_")
