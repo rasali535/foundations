@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -31,7 +31,7 @@ async def test_super_admin_session_counter_scopes_to_organisations_and_counts_co
         },
         {
             "id": "b-individual", "organisation_id": "org-b",
-            "starts_at": starts_at, "status": "confirmed",
+            "starts_at": (now + timedelta(hours=1)).isoformat(), "status": "confirmed",
             "session_type": "individual",
         },
         {
