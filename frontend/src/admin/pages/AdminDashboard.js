@@ -23,6 +23,7 @@ import { SESSION_TYPE_COLORS, SESSION_MODE_CONFIG, STATUS_CONFIG, formatSessionD
 
 const AdminDashboard = () => {
   const [data, setData] = useState(null);
+  const [sessionCounters, setSessionCounters] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const navigate = useNavigate();
@@ -32,6 +33,12 @@ const AdminDashboard = () => {
     try {
       const res = await api.get('/crm/dashboard');
       setData(res.data);
+      try {
+        const countersRes = await api.get('/crm/dashboard/session-counters');
+        setSessionCounters(countersRes.data);
+      } catch (counterErr) {
+        setSessionCounters(null);
+      }
     } catch (err) {
       setError('Failed to load operational dashboard data.');
     } finally {
@@ -154,6 +161,67 @@ const AdminDashboard = () => {
           <span className="text-[10px] text-slate-400">Tracked for follow-up</span>
         </div>
       </div>
+
+      {/* Organisation Session Counter — Super Admin only */}
+      {sessionCounters && (
+        <section className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-1">
+            <div>
+              <h2 className="text-base font-black text-slate-900">Corporate Session Counter</h2>
+              <p className="text-xs text-slate-500">Organisation-attributed sessions • {sessionCounters.period}</p>
+            </div>
+            <span className="text-[11px] text-slate-400">One booking = one session, including couple sessions</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {[
+              ['Total Sessions', sessionCounters.totals.total_sessions],
+              ['Completed', sessionCounters.totals.completed],
+              ['Upcoming', sessionCounters.totals.upcoming],
+              ['Cancelled', sessionCounters.totals.cancelled],
+              ['No-Shows', sessionCounters.totals.no_show],
+            ].map(([label, value]) => (
+              <div key={label} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                <span className="text-xs font-medium text-slate-500">{label}</span>
+                <p className="text-2xl font-black text-slate-900 mt-2">{value}</p>
+              </div>
+            ))}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">Usage by Organisation</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3 font-semibold">Organisation</th>
+                    <th className="px-4 py-3 font-semibold text-right">Sessions</th>
+                    <th className="px-4 py-3 font-semibold text-right">Completed</th>
+                    <th className="px-4 py-3 font-semibold text-right">Upcoming</th>
+                    <th className="px-4 py-3 font-semibold text-right">Cancelled</th>
+                    <th className="px-4 py-3 font-semibold text-right">No-shows</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sessionCounters.organisations.map((org) => (
+                    <tr key={org.organisation_id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-semibold text-slate-800">{org.organisation_name}</td>
+                      <td className="px-4 py-3 text-right font-black text-slate-900">{org.total_sessions}</td>
+                      <td className="px-4 py-3 text-right">{org.completed}</td>
+                      <td className="px-4 py-3 text-right">{org.upcoming}</td>
+                      <td className="px-4 py-3 text-right">{org.cancelled}</td>
+                      <td className="px-4 py-3 text-right">{org.no_show}</td>
+                    </tr>
+                  ))}
+                  {sessionCounters.organisations.length === 0 && (
+                    <tr><td colSpan="6" className="px-4 py-6 text-center text-slate-400">No organisation sessions recorded for this month.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Main Grid: Today's Schedule + Feeds */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
