@@ -84,10 +84,7 @@ const AdminInvoiceCreate = () => {
         }
 
         if (!cancelled) {
-          setPrivateClients(clients.filter(c =>
-            !c.is_minor &&
-            (!c.billing_client_id || c.billing_client_id === c.id)
-          ));
+          setPrivateClients(clients.filter(c => !c.organisation_id));
           setPrivateClientsError('');
         }
       } catch (err) {
@@ -221,7 +218,13 @@ const AdminInvoiceCreate = () => {
     }
   };
 
-  const filteredPrivateClients = privateClients.filter(c => {
+  const eligiblePrivatePayers = privateClients.filter(c =>
+    !c.is_minor &&
+    c.record_role !== 'guardian_only' &&
+    (!c.billing_client_id || c.billing_client_id === c.id)
+  );
+
+  const filteredPrivateClients = eligiblePrivatePayers.filter(c => {
     const term = privateClientSearch.trim().toLowerCase();
     if (!term) return true;
     const normalizedTerm = term.replace(/\\s+/g, ' ');
@@ -269,13 +272,13 @@ const AdminInvoiceCreate = () => {
       <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
         <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
           <Calendar className="w-4 h-4 text-emerald-600" />
-          1. Billing Scope & Payer
+          1. Choose payer and clients
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Invoice Type *</label>
-            <select value={payerType} onChange={e => { setPayerType(e.target.value); setOrganisationId(''); setClientId(''); setPreviewData(null); }} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
+            <select value={payerType} onChange={e => { setPayerType(e.target.value); setOrganisationId(''); setClientId(''); setIncludedClientIds([]); setPreviewData(null); setStatementData(null); }} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
               <option value="organisation">Corporate organisation</option>
               <option value="private_client">Private individual / family payer</option>
             </select>
@@ -324,7 +327,7 @@ const AdminInvoiceCreate = () => {
               disabled={loadingPrivateClients}
               className="w-full mb-2 px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
             />
-            <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingPrivateClients} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
+            <select value={clientId} onChange={e => { setClientId(e.target.value); setIncludedClientIds([]); setPreviewData(null); setStatementData(null); }} disabled={loadingPrivateClients} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
               <option value="">{loadingPrivateClients ? 'Loading CRM payers...' : '-- Select CRM payer --'}</option>
               {filteredPrivateClients.length === 0 && (
                 <option value="" disabled>
@@ -344,27 +347,34 @@ const AdminInvoiceCreate = () => {
                 Could not load CRM payers: {privateClientsError}
               </p>
             )}
-            <p className="text-xs text-slate-500 mt-1">Choose the CRM patient profiles whose sessions and account activity should be included. The selected payer remains responsible for payment.</p>
+            <p className="text-xs text-slate-500 mt-1">First choose who will pay. Then add the patient profiles whose private sessions should appear on this payer’s invoice or statement. The payer’s own sessions are included automatically.</p>
             {clientId && (
               <div className="mt-3 rounded-lg border border-slate-200 p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm font-semibold text-slate-800">Clients included</p>
+                  <p className="text-sm font-semibold text-slate-800">Add clients to this payer</p>
                   <span className="text-xs text-slate-500">{includedClientIds.length} additional selected</span>
                 </div>
                 <input value={privateClientSearch} onChange={e => setPrivateClientSearch(e.target.value)} placeholder="Search CRM clients to add..." className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm" />
                 <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
-                  {privateClients.filter(c => c.id !== clientId && [c.first_name, c.last_name, c.email, c.client_number].some(v => String(v || '').toLowerCase().includes(privateClientSearch.trim().toLowerCase()))).map(c => (
+                  {privateClients.filter(c =>
+                    c.id !== clientId &&
+                    (c.billing_client_id === clientId || c.primary_guardian_id === clientId) &&
+                    [c.first_name, c.last_name, c.email, c.client_number].some(v => String(v || '').toLowerCase().includes(privateClientSearch.trim().toLowerCase()))
+                  ).map(c => (
                     <label key={c.id} className="flex items-center gap-2 py-2 text-sm">
                       <input type="checkbox" checked={includedClientIds.includes(c.id)} onChange={e => setIncludedClientIds(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />
                       <span>{c.first_name} {c.last_name}{c.client_number ? ` (${c.client_number})` : ''}</span>
                     </label>
                   ))}
                 </div>
+                {privateClients.filter(c => c.id !== clientId && (c.billing_client_id === clientId || c.primary_guardian_id === clientId)).length === 0 && (
+                  <p className="pt-2 text-xs text-slate-500">No linked dependants found for this payer. You can still include the payer’s own sessions.</p>
+                )}
               </div>
             )}
             {clientId && (
               <button type="button" onClick={handleGenerateStatement} disabled={statementLoading || !startDate || !endDate} className="mt-3 inline-flex items-center gap-2 px-3 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 disabled:opacity-50">
-                <FileText className="w-4 h-4" /> {statementLoading ? 'Preparing statement...' : 'Generate account statement'}
+                <FileText className="w-4 h-4" /> {statementLoading ? 'Preparing statement...' : 'Preview statement'}
               </button>
             )}
           </div>
