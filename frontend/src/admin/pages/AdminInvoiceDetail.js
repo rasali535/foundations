@@ -346,8 +346,8 @@ const AdminInvoiceDetail = () => {
                 <tr>
                   <th className="px-5 py-3">Description</th>
                   <th className="px-5 py-3 text-center">Session Type</th>
-                  <th className="px-5 py-3 text-center">Billable Sessions</th>
-                  <th className="px-5 py-3 text-right">Unit Rate ({invoice.currency})</th>
+                  <th className="px-5 py-3 text-center">Billable Hours</th>
+                  <th className="px-5 py-3 text-right">Hourly Rate ({invoice.currency})</th>
                   <th className="px-5 py-3 text-right">Line Total ({invoice.currency})</th>
                 </tr>
               </thead>
@@ -375,7 +375,7 @@ const AdminInvoiceDetail = () => {
               <tfoot className="bg-slate-50 font-bold border-t border-slate-200 text-slate-900">
                 <tr>
                   <td colSpan="2" className="px-5 py-3.5 text-right uppercase text-xs tracking-wider">
-                    Total Billable Sessions & Final Amount
+                    Total Billable Hours & Final Amount
                   </td>
                   <td className="px-5 py-3.5 text-center font-black text-emerald-700">
                     {invoice.total_sessions}
@@ -419,7 +419,7 @@ const AdminInvoiceDetail = () => {
               <AlertCircle className="w-5 h-5" /> Cancel Invoice {invoice.invoice_number}
             </h3>
             <p className="text-sm text-slate-600">
-              Cancelling this invoice will preserve the invoice number in the audit record and release all {invoice.total_sessions} linked session(s) back into the uninvoiced pool.
+              Cancelling this invoice will preserve the invoice number in the audit record and release all {invoice.total_sessions} linked billable hour(s) back into the uninvoiced pool.
             </p>
             <div>
               <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
