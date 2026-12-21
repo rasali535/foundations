@@ -153,6 +153,28 @@ async def test_billing_rates_and_calculation():
 
 
 @pytest.mark.asyncio
+async def test_billable_hours_round_up_and_keep_couple_rate():
+    bookings = [
+        {"session_type": "individual", "starts_at": "2026-10-01T10:00:00+00:00", "ends_at": "2026-10-01T11:30:00+00:00"},
+        {"session_type": "couple", "starts_at": "2026-10-01T12:00:00+00:00", "ends_at": "2026-10-01T14:00:00+00:00"},
+        {"session_type": "couple", "starts_at": "2026-10-02T12:00:00+00:00", "ends_at": "2026-10-02T13:01:00+00:00"},
+    ]
+    counts = BillingService._billable_hour_counts(bookings)
+    assert counts == {"individual": 2, "couple": 4}
+    items, subtotal, total, billable_hours = BillingService.calculate_totals(
+        counts,
+        rates={"individual": Decimal("350.00"), "couple": Decimal("600.00"), "family": Decimal("600.00")},
+    )
+    item_map = {item.session_type: item for item in items}
+    assert item_map["couple"].quantity == 4
+    assert item_map["couple"].unit_price == 600.0
+    assert item_map["couple"].line_total == 2400.0
+    assert item_map["individual"].line_total == 700.0
+    assert billable_hours == 6
+    assert total == subtotal == Decimal("3100.00")
+
+
+@pytest.mark.asyncio
 async def test_billable_status_enforcement(billing_test_app):
     """Verify only status = 'completed' sessions are billable; pending, confirmed, cancelled, rescheduled, no_show are excluded."""
     app, db = billing_test_app
