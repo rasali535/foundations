@@ -777,3 +777,11 @@ async def test_selected_private_client_self_payer_is_included_but_unrelated_paye
     billable = [event for event in statement.json()["events"] if event.get("type") == "session" and event.get("billing_status") == "Billable"]
     assert [event["booking_id"] for event in billable] == ["selected-self-paid-session"]
     assert statement.json()["totals"]["session_charges"] == preview.total
+    assert "Selected Patient" in statement.json()["selected_clients"]
+
+    invoice, invoice_items = await BillingService.create_private_draft_invoice(
+        db, payer, "2026-12-01", "2026-12-31", included_client_ids=[patient]
+    )
+    assert invoice.total == preview.total
+    assert invoice.total_sessions == preview.total_sessions
+    assert sum(item.line_total for item in invoice_items) == preview.total
