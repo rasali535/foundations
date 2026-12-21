@@ -65,7 +65,10 @@ const AdminInvoiceCreate = () => {
         // A payer must be an adult, non-corporate CRM record. Dependent profiles
         // are not payer choices; their bookings are rolled up under this payer.
         setPrivateClients(clients.filter(c =>
-          !c.organisation_id && !c.is_minor &&
+          // Organisation affiliation does not make an adult CRM contact ineligible
+          // to pay privately. Only exclude dependent/minor profiles whose billing
+          // responsibility belongs to another CRM payer.
+          !c.is_minor &&
           (!c.billing_client_id || c.billing_client_id === c.id)
         ));
       } catch (err) {
