@@ -346,16 +346,46 @@ const AdminInvoiceCreate = () => {
                 <p className="text-sm font-semibold text-slate-900">Step 2 — Add clients to the invoice or statement</p>
                 <p className="text-xs text-slate-500 mt-1">Select the client profiles whose private sessions should be included under this payer.</p>
               </div>
-              <input value={includedClientSearch} onChange={e => setIncludedClientSearch(e.target.value)} placeholder="Search linked clients..." className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm" />
-              <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
-                {privateClients.filter(c => c.id !== clientId && (c.billing_client_id === clientId || c.primary_guardian_id === clientId) && [c.first_name, c.last_name, c.email, c.client_number].some(v => String(v || '').toLowerCase().includes(includedClientSearch.trim().toLowerCase()))).map(c => (
-                  <label key={c.id} className="flex items-center gap-3 py-3 text-sm cursor-pointer">
-                    <input type="checkbox" className="h-4 w-4" checked={includedClientIds.includes(c.id)} onChange={e => setIncludedClientIds(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />
-                    <span className="flex-1"><span className="block font-medium text-slate-800">{c.first_name} {c.last_name}</span><span className="block text-xs text-slate-500">{c.client_number || 'CRM client'}{c.is_minor ? ' · Child' : ''}</span></span>
-                    {includedClientIds.includes(c.id) && <span className="text-xs font-medium text-emerald-700">Included</span>}
-                  </label>
+              <div className="space-y-2">
+                <label htmlFor="private-client-to-add" className="block text-xs font-semibold text-slate-700">Other clients to include</label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    id="private-client-to-add"
+                    value={includedClientSearch}
+                    onChange={e => setIncludedClientSearch(e.target.value)}
+                    className="flex-1 min-w-0 px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="">-- Select another client --</option>
+                    {privateClients
+                      .filter(c => c.id !== clientId && (c.billing_client_id === clientId || c.primary_guardian_id === clientId) && !includedClientIds.includes(c.id))
+                      .sort((a, b) => `${a.first_name || ''} ${a.last_name || ''}`.localeCompare(`${b.first_name || ''} ${b.last_name || ''}`))
+                      .map(c => (
+                        <option key={c.id} value={c.id}>
+                          {`${c.first_name || ''} ${c.last_name || ''}`.trim()}{c.client_number ? ` (${c.client_number})` : ''}{c.is_minor ? ' · Child' : ''}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!includedClientSearch}
+                    onClick={() => {
+                      setIncludedClientIds(old => old.includes(includedClientSearch) ? old : [...old, includedClientSearch]);
+                      setIncludedClientSearch('');
+                      setPreviewData(null);
+                      setStatementData(null);
+                    }}
+                    className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-sm font-semibold disabled:opacity-40"
+                  >
+                    Add client
+                  </button>
+                </div>
+                {privateClients.filter(c => includedClientIds.includes(c.id)).map(c => (
+                  <div key={c.id} className="flex items-center justify-between gap-3 rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2">
+                    <span className="text-sm text-slate-800">{c.first_name} {c.last_name}{c.is_minor ? ' · Child' : ''}</span>
+                    <button type="button" onClick={() => { setIncludedClientIds(old => old.filter(id => id !== c.id)); setPreviewData(null); setStatementData(null); }} className="text-xs font-semibold text-rose-700 hover:text-rose-900">Remove</button>
+                  </div>
                 ))}
-                {privateClients.filter(c => c.id !== clientId && (c.billing_client_id === clientId || c.primary_guardian_id === clientId)).length === 0 && <p className="py-3 text-xs text-slate-500">No linked client profiles found for this payer. You can continue with the payer's own sessions.</p>}
+                {privateClients.filter(c => c.id !== clientId && (c.billing_client_id === clientId || c.primary_guardian_id === clientId)).length === 0 && <p className="text-xs text-slate-500">No linked client profiles found for this payer. You can continue with the payer's own sessions.</p>}
               </div>
               <p className="text-xs text-slate-600">{includedClientIds.length} additional client{includedClientIds.length === 1 ? '' : 's'} selected. The payer remains the person billed.</p>
               <button type="button" onClick={handleGenerateStatement} disabled={statementLoading || !startDate || !endDate} className="inline-flex items-center gap-2 px-3 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 disabled:opacity-50">
