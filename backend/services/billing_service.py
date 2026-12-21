@@ -222,7 +222,7 @@ class BillingService:
                 )
             )
             explicit_other_payer = booking.get("payer_client_id") and booking.get("payer_client_id") != payer_client_id
-            explicitly_selected = included_client_ids is not None and booking.get("client_id") in selected_patient_ids
+            explicitly_selected = included_client_ids is not None and booking.get("client_id") in set(included_client_ids)
             payer_matches = resolved == payer_client_id or explicitly_selected
             if (
                 booking.get("client_id") in selected_patient_ids
