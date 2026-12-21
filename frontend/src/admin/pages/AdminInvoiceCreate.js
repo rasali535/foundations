@@ -138,6 +138,13 @@ const AdminInvoiceCreate = () => {
     }
   };
 
+  const filteredPrivateClients = privateClients.filter(c => {
+    const term = privateClientSearch.trim().toLowerCase();
+    if (!term) return true;
+    return [c.first_name, c.last_name, c.email, c.client_number]
+      .some(value => String(value || '').toLowerCase().includes(term));
+  });
+
   const selectedOrgObj = organisations.find(o => o.id === organisationId);
 
   return (
@@ -222,16 +229,16 @@ const AdminInvoiceCreate = () => {
             />
             <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingOrgs} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
               <option value="">{loadingOrgs ? 'Loading CRM payers...' : '-- Select CRM payer --'}</option>
-              {privateClients
-                .filter(c => {
-                  const term = privateClientSearch.trim().toLowerCase();
-                  if (!term) return true;
-                  return [c.first_name, c.last_name, c.email, c.client_number]
-                    .some(value => String(value || '').toLowerCase().includes(term));
-                })
-                .map(c => <option key={c.id} value={c.id}>
-                  {c.first_name} {c.last_name}{c.client_number ? ` (${c.client_number})` : ''}
-                </option>)}
+              {filteredPrivateClients.length === 0 && (
+                <option value="" disabled>
+                  {privateClients.length === 0
+                    ? 'No eligible CRM payers found'
+                    : 'No CRM payers match this search'}
+                </option>
+              )}
+              {filteredPrivateClients.map(c => <option key={c.id} value={c.id}>
+                {c.first_name} {c.last_name}{c.client_number ? ` (${c.client_number})` : ''}
+              </option>)}
             </select>
             <p className="text-xs text-slate-500 mt-1">One invoice includes eligible sessions for this payer and all linked adult/child CRM patient profiles. The invoice is addressed to the selected payer.</p>
           </div>
