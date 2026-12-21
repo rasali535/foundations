@@ -37,6 +37,7 @@ const AdminInvoiceCreate = () => {
   // Preview State
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState(null);
+  const [privateRateOverrides, setPrivateRateOverrides] = useState({});
   const [previewError, setPreviewError] = useState('');
 
   // Generation State
@@ -102,6 +103,7 @@ const AdminInvoiceCreate = () => {
         }
       });
       setPreviewData(res.data);
+      setPrivateRateOverrides({});
     } catch (err) {
       setPreviewError(err.response?.data?.detail || 'Failed to preview invoice.');
     } finally {
@@ -124,7 +126,8 @@ const AdminInvoiceCreate = () => {
         billing_email: billingEmail || undefined,
         billing_phone: billingPhone || undefined,
         billing_address: billingAddress || undefined,
-        invoice_notes: invoiceNotes || undefined
+        invoice_notes: invoiceNotes || undefined,
+        ...(payerType === 'private_client' && Object.keys(privateRateOverrides).length ? { custom_rates: privateRateOverrides } : {})
       };
       const res = await api.post('/invoices', payload);
       const newInvoice = res.data.invoice;
@@ -136,6 +139,15 @@ const AdminInvoiceCreate = () => {
   };
 
   const selectedOrgObj = organisations.find(o => o.id === organisationId);
+  const displayedPreview = previewData && payerType === 'private_client' ? (() => {
+    const items = previewData.items.map(item => {
+      const raw = privateRateOverrides[item.session_type];
+      const unit_price = raw === undefined || raw === '' ? item.unit_price : Number(raw);
+      return { ...item, unit_price, line_total: item.quantity * unit_price };
+    });
+    const total = items.reduce((sum, item) => sum + item.line_total, 0);
+    return { ...previewData, items, subtotal: total, total };
+  })() : previewData;
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-6">
@@ -351,7 +363,7 @@ const AdminInvoiceCreate = () => {
       )}
 
       {/* Live Preview Section */}
-      {previewData && (
+      {displayedPreview && (
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5 animate-fadeIn">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
             <div>
@@ -360,18 +372,18 @@ const AdminInvoiceCreate = () => {
                 2. Billable Sessions Preview
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Eligible uninvoiced billable sessions (completed &amp; late-cancelled) for <span className="font-semibold text-slate-800">{previewData.organisation_name}</span>.
+                Eligible uninvoiced billable sessions (completed &amp; late-cancelled) for <span className="font-semibold text-slate-800">{displayedPreview.organisation_name}</span>.
               </p>
             </div>
             <div className="text-right">
               <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Billable</span>
               <p className="text-xl font-bold text-slate-900">
-                {previewData.currency} {previewData.total.toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {displayedPreview.currency} {displayedPreview.total.toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </p>
             </div>
           </div>
 
-          {previewData.total_sessions === 0 ? (
+          {displayedPreview.total_sessions === 0 ? (
             <div className="p-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-300 text-slate-600">
               <AlertCircle className="w-8 h-8 mx-auto mb-2 text-amber-500" />
               <p className="font-semibold text-slate-800">No Uninvoiced Billable Sessions Found</p>
@@ -394,7 +406,7 @@ const AdminInvoiceCreate = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {previewData.items.map((item, idx) => (
+                    {displayedPreview.items.map((item, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/50">
                         <td className="px-4 py-3 font-medium text-slate-900">
                           {item.description}
@@ -406,7 +418,7 @@ const AdminInvoiceCreate = () => {
                           {item.quantity}
                         </td>
                         <td className="px-4 py-3 text-right font-mono text-slate-700">
-                          BWP {item.unit_price.toFixed(2)}
+                          {payerType === "private_client" ? <input type="number" min="0" step="0.01" aria-label={`${item.session_type} negotiated rate`} value={privateRateOverrides[item.session_type] ?? item.unit_price} onChange={e => setPrivateRateOverrides(current => ({ ...current, [item.session_type]: e.target.value }))} className="w-28 text-right px-2 py-1 border border-slate-200 rounded-md" /> : `BWP ${item.unit_price.toFixed(2)}`}
                         </td>
                         <td className="px-4 py-3 text-right font-bold font-mono text-slate-900">
                           BWP {item.line_total.toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -420,11 +432,11 @@ const AdminInvoiceCreate = () => {
                         Total Billable Hours & Estimated Amount
                       </td>
                       <td className="px-4 py-3 text-center font-black text-emerald-700">
-                        {previewData.total_sessions}
+                        {displayedPreview.total_sessions}
                       </td>
                       <td></td>
                       <td className="px-4 py-3 text-right text-base text-emerald-700">
-                        BWP {previewData.total.toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        BWP {displayedPreview.total.toLocaleString('en-BW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                     </tr>
                   </tfoot>
