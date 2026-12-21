@@ -751,3 +751,37 @@ async def test_private_statement_charges_match_invoice_preview(billing_test_app)
     assert {e["booking_id"] for e in billable} == {"parity-adult-session", "parity-child-session", "parity-couple-session", "parity-no-show"}
     assert next(e for e in billable if e["booking_id"] == "parity-child-session")["amount"] == 400.0
     assert next(e for e in billable if e["booking_id"] == "parity-couple-session")["amount"] == 600.0
+
+
+
+@pytest.mark.asyncio
+async def test_selected_private_client_self_payer_is_included_but_unrelated_payer_is_excluded(billing_test_app):
+    app, db = billing_test_app
+    payer, patient, unrelated = "self-payer-account", "self-payer-patient", "unrelated-payer"
+    await db.crm_clients.insert_many([
+        {"id": payer, "first_name": "Account", "last_name": "Payer", "organisation_id": None},
+        {"id": patient, "first_name": "Selected", "last_name": "Patient", "is_minor": True, "organisation_id": None},
+        {"id": unrelated, "first_name": "Other", "last_name": "Payer", "organisation_id": None},
+    ])
+    await db.bookings.insert_many([
+        {"id": "selected-self-paid-session", "client_id": patient, "payer_client_id": patient, "payer_type": "private_client", "session_type": "individual", "starts_at": "2026-12-08T10:00:00+00:00", "ends_at": "2026-12-08T11:00:00+00:00", "status": "completed"},
+        {"id": "selected-third-party-session", "client_id": patient, "payer_client_id": unrelated, "payer_type": "private_client", "session_type": "individual", "starts_at": "2026-12-09T10:00:00+00:00", "ends_at": "2026-12-09T11:00:00+00:00", "status": "completed"},
+    ])
+    preview = await BillingService.preview_private_invoice(db, payer, "2026-12-01", "2026-12-31", [patient])
+    assert preview.total_sessions == 1
+    assert preview.total == 400.0
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        await ac.post("/api/login", json={"username": "admin", "password": "adminpass123"})
+        statement = await ac.get("/api/invoices/private-statement", params=[("client_id", payer), ("included_client_ids", patient), ("billing_period_start", "2026-12-01"), ("billing_period_end", "2026-12-31")])
+    assert statement.status_code == 200, statement.text
+    billable = [event for event in statement.json()["events"] if event.get("type") == "session" and event.get("billing_status") == "Billable"]
+    assert [event["booking_id"] for event in billable] == ["selected-self-paid-session"]
+    assert statement.json()["totals"]["session_charges"] == preview.total
+    assert "Selected Patient" in statement.json()["selected_clients"]
+
+    invoice, invoice_items = await BillingService.create_private_draft_invoice(
+        db, payer, "2026-12-01", "2026-12-31", included_client_ids=[patient]
+    )
+    assert invoice.total == preview.total
+    assert invoice.total_sessions == preview.total_sessions
+    assert sum(item.line_total for item in invoice_items) == preview.total
