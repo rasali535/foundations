@@ -582,19 +582,21 @@ async def test_private_invoice_consolidates_sessions_and_bills_guardian_not_chil
     app, db = billing_test_app
     guardian = CRMClient(id="guardian-payer", first_name="Morgan", last_name="Guardian", email="morgan@example.com", phone="+26771000000", client_number="FCA-G-001", record_role="patient_and_guardian")
     child = CRMClient(id="minor-patient", first_name="Taylor", last_name="Child", client_number="FCA-C-001", primary_guardian_id="guardian-payer", billing_client_id="guardian-payer", record_role="patient", is_minor=True)
-    await db.crm_clients.insert_many([guardian.model_dump(), child.model_dump()])
+    adult_dependent = CRMClient(id="adult-dependent", first_name="Jordan", last_name="Adult", email="jordan@example.com", phone="+26771000009", client_number="FCA-A-009", billing_client_id="guardian-payer", record_role="patient", is_minor=False)
+    await db.crm_clients.insert_many([guardian.model_dump(), child.model_dump(), adult_dependent.model_dump()])
     bookings = [Booking(id=f"private-{i}", client_id="minor-patient", payer_type="private_client", payer_client_id="guardian-payer", session_type="individual", session_mode="in_person", starts_at=f"2026-09-0{i+1}T10:00:00Z", ends_at=f"2026-09-0{i+1}T11:00:00Z", status="completed") for i in range(2)]
+    bookings.append(Booking(id="private-adult-dependent", client_id="adult-dependent", payer_type="private_client", session_type="individual", session_mode="in_person", starts_at="2026-09-04T10:00:00Z", ends_at="2026-09-04T11:00:00Z", status="completed"))
     corporate = Booking(id="corporate-not-private", client_id="minor-patient", payer_type="private_client", payer_client_id="guardian-payer", organisation_id="org-test-a", session_type="individual", session_mode="in_person", starts_at="2026-09-03T10:00:00Z", ends_at="2026-09-03T11:00:00Z", status="completed")
     for booking in bookings + [corporate]:
         await db.bookings.insert_one(booking.model_dump())
     preview = await BillingService.preview_private_invoice(db, "guardian-payer", "2026-09-01", "2026-09-30")
-    assert preview.total_sessions == 2
+    assert preview.total_sessions == 3
     assert preview.organisation_name == "Morgan Guardian"
     invoice, items = await BillingService.create_private_draft_invoice(db, "guardian-payer", "2026-09-01", "2026-09-30")
     assert invoice.client_id == "guardian-payer"
     assert invoice.organisation_id is None
     assert invoice.bill_to_details["name"] == "Morgan Guardian"
-    assert invoice.total_sessions == 2 and len(items) == 1
+    assert invoice.total_sessions == 3 and len(items) == 1
     assert (await db.bookings.find_one({"id": "corporate-not-private"})).get("active_invoice_id") is None
     assert (await db.bookings.find_one({"id": "private-0"})).get("active_invoice_id") == invoice.id
     remaining = await BillingService.preview_private_invoice(db, "guardian-payer", "2026-09-01", "2026-09-30")
