@@ -666,3 +666,53 @@ async def test_private_statement_uses_private_adult_and_child_rates_and_bills_un
     assert events["private-statement-no-show"]["billing_status"] == "Billable"
     assert response.json()["totals"]["billable_no_shows"] == 1
     assert SESSION_RATES["individual"] == Decimal("350.00")
+
+
+@pytest.mark.asyncio
+async def test_private_invoice_preview_and_draft_use_adult_and_child_private_rates(billing_test_app):
+    """Private invoices use P500 adult and P400 child rates; shared defaults remain unchanged."""
+    _, db = billing_test_app
+    payer = CRMClient(
+        id="private-rate-payer", first_name="Private", last_name="Payer",
+        client_number="FCA-PRIVATE-RATE-PAYER"
+    )
+    child = CRMClient(
+        id="private-rate-child", first_name="Child", last_name="Patient",
+        client_number="FCA-PRIVATE-RATE-CHILD", is_minor=True
+    )
+    await db.crm_clients.insert_many([payer.model_dump(), child.model_dump()])
+    bookings = [
+        Booking(
+            id="private-rate-adult-booking", client_id="private-rate-payer",
+            payer_type="private_client", payer_client_id="private-rate-payer",
+            session_type="individual", session_mode="in_person",
+            starts_at="2026-12-10T10:00:00Z", ends_at="2026-12-10T11:00:00Z",
+            status="completed"
+        ),
+        Booking(
+            id="private-rate-child-booking", client_id="private-rate-child",
+            payer_type="private_client", payer_client_id="private-rate-payer",
+            session_type="individual", session_mode="in_person",
+            starts_at="2026-12-11T10:00:00Z", ends_at="2026-12-11T11:00:00Z",
+            status="completed"
+        )
+    ]
+    await db.bookings.insert_many([booking.model_dump() for booking in bookings])
+
+    preview = await BillingService.preview_private_invoice(
+        db, "private-rate-payer", "2026-12-01", "2026-12-31", ["private-rate-child"]
+    )
+    preview_lines = {item.session_type: item for item in preview.items}
+    assert preview_lines["individual_adult"].unit_price == 500.0
+    assert preview_lines["individual_child"].unit_price == 400.0
+    assert preview.total == 900.0
+
+    invoice, items = await BillingService.create_private_draft_invoice(
+        db, "private-rate-payer", "2026-12-01", "2026-12-31",
+        included_client_ids=["private-rate-child"]
+    )
+    invoice_lines = {item.session_type: item for item in items}
+    assert invoice_lines["individual_adult"].unit_price == 500.0
+    assert invoice_lines["individual_child"].unit_price == 400.0
+    assert invoice.total == 900.0
+    assert SESSION_RATES["individual"] == Decimal("350.00")
