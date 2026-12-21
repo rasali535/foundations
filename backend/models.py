@@ -783,8 +783,10 @@ class InvoiceBookingLink(BaseModel):
 class Invoice(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     invoice_number: str  # e.g. "FCA-INV-2026-0001"
-    organisation_id: str
+    organisation_id: Optional[str] = None
     organisation_name: str
+    client_id: Optional[str] = None
+    payer_type: str = "organisation"
     billing_period_start: str  # YYYY-MM-DD
     billing_period_end: str    # YYYY-MM-DD
     currency: str = "BWP"
@@ -813,8 +815,10 @@ class InvoicePreviewItem(BaseModel):
     line_total: float
 
 class InvoicePreviewResponse(BaseModel):
-    organisation_id: str
+    organisation_id: Optional[str] = None
     organisation_name: str
+    client_id: Optional[str] = None
+    payer_type: str = "organisation"
     billing_period_start: str
     billing_period_end: str
     currency: str = "BWP"
@@ -824,7 +828,9 @@ class InvoicePreviewResponse(BaseModel):
     total: float
 
 class InvoiceCreateRequest(BaseModel):
-    organisation_id: str
+    organisation_id: Optional[str] = None
+    client_id: Optional[str] = None
+    payer_type: str = "organisation"
     billing_period_start: str  # YYYY-MM-DD
     billing_period_end: str    # YYYY-MM-DD
     due_date: Optional[str] = None
