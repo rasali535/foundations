@@ -165,7 +165,17 @@ class BillingService:
             ).to_list(10000)
             selected_patient_ids = {payer_client_id} | {p.get("id") for p in linked_patients if p.get("id")}
         else:
-            selected_patient_ids = set(included_client_ids) | {payer_client_id}
+            # Explicitly selected private CRM profiles are authorised by the admin
+            # for this payer's invoice/statement, even when no guardian relationship
+            # exists in CRM. Corporate-attributed bookings remain excluded below.
+            selected_docs = await db.crm_clients.find(
+                {"id": {"$in": list(set(included_client_ids) | {payer_client_id})}},
+                {"_id": 0, "id": 1, "organisation_id": 1}
+            ).to_list(10000)
+            selected_patient_ids = {
+                doc.get("id") for doc in selected_docs
+                if doc.get("id") and doc.get("organisation_id") in (None, "")
+            } | {payer_client_id}
         # Fetch by billable status, then apply payer/organisation rules in Python.
         # MongoDB's equality-to-None branch does not include empty-string legacy
         # organisation_id values, which silently dropped otherwise-private bookings.
@@ -204,11 +214,19 @@ class BillingService:
                 or (patient or {}).get("primary_guardian_id")
                 or booking.get("client_id")
             )
-            is_billable = booking.get("status") in {"completed", "late_cancelled_billable"} or (booking.get("status") == "no_show" and booking.get("cancellation_billing_status") == "billable")
+            is_billable = (
+                booking.get("status") in {"completed", "late_cancelled_billable"}
+                or (
+                    booking.get("status") == "no_show"
+                    and booking.get("cancellation_billing_status") != "non_billable"
+                )
+            )
             explicit_other_payer = booking.get("payer_client_id") and booking.get("payer_client_id") != payer_client_id
+            explicitly_selected = included_client_ids is not None and booking.get("client_id") in selected_patient_ids
+            payer_matches = resolved == payer_client_id or explicitly_selected
             if (
                 booking.get("client_id") in selected_patient_ids
-                and resolved == payer_client_id
+                and payer_matches
                 and is_billable
                 and not explicit_other_payer
             ):
