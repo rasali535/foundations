@@ -10,6 +10,7 @@ from services.intake_service import IntakeService
 from services.therapist_service import TherapistService
 from services.booking_service import BookingService
 from services.audit_service import AuditService
+from services.hr_service import HRReportingService
 from datetime import datetime, timezone, timedelta
 
 crm_router = APIRouter(prefix="/crm", tags=["CRM"])
@@ -51,6 +52,71 @@ async def is_therapist_assigned_to_client(db, therapist_id: Optional[str], clien
         return False
     booking = await db.bookings.find_one({"client_id": client_id, "therapist_id": therapist_id})
     return bool(booking)
+
+# ==================== Super Admin Session Counters ====================
+@crm_router.get("/dashboard/session-counters")
+async def get_session_counters(
+    request: Request,
+    user: Dict = Depends(require_super_admin),
+):
+    """Global and organisation-level monthly session aggregates for Super Admins."""
+    db = get_db(request)
+    now = datetime.now(timezone.utc)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+    month_end = (now.replace(day=28) + timedelta(days=4)).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    ).isoformat()
+    period_filter = {"starts_at": {"$gte": month_start, "$lt": month_end}}
+    organisations = await db.organisations.find(
+        {}, {"_id": 0, "id": 1, "name": 1}
+    ).sort("name", 1).to_list(1000)
+
+    rows = []
+    totals = {
+        "total_sessions": 0, "completed": 0, "upcoming": 0,
+        "cancelled": 0, "no_show": 0,
+        "individual": 0, "couple": 0, "family": 0,
+    }
+    for organisation in organisations:
+        org_id = organisation.get("id")
+        if not org_id:
+            continue
+        query = await HRReportingService._organisation_booking_query(
+            db, org_id, period_filter
+        )
+        bookings = await db.bookings.find(
+            query, {"_id": 0, "status": 1, "session_type": 1, "starts_at": 1}
+        ).to_list(50000)
+        counts = {
+            "total_sessions": len(bookings),
+            "completed": sum(1 for b in bookings if b.get("status") == "completed"),
+            "upcoming": sum(
+                1 for b in bookings
+                if b.get("status") in ("confirmed", "pending")
+                and (b.get("starts_at") or "") >= now.isoformat()
+            ),
+            "cancelled": sum(1 for b in bookings if b.get("status") == "cancelled"),
+            "no_show": sum(1 for b in bookings if b.get("status") == "no_show"),
+            "individual": sum(1 for b in bookings if b.get("session_type") == "individual"),
+            "couple": sum(1 for b in bookings if b.get("session_type") in ("couple", "couples")),
+            "family": sum(1 for b in bookings if b.get("session_type") == "family"),
+        }
+        rows.append({
+            "organisation_id": org_id,
+            "organisation_name": organisation.get("name") or "Organisation",
+            **counts,
+        })
+        for key, value in counts.items():
+            totals[key] += value
+
+    return {
+        "period": now.strftime("%B %Y"),
+        "period_start": month_start,
+        "period_end": month_end,
+        "totals": totals,
+        "organisations": rows,
+    }
+
 
 # ==================== Dashboard Operational Metrics ====================
 @crm_router.get("/dashboard")

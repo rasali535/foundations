@@ -103,7 +103,7 @@ const HRDashboard = () => {
         {/* Total Sessions */}
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Total Utilisation</span>
+            <span className="text-xs font-semibold text-slate-500">Sessions This Period</span>
             <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
               <Users className="w-4 h-4" />
             </div>
@@ -113,7 +113,7 @@ const HRDashboard = () => {
               {total_sessions.display}
             </div>
             <span className="text-[11px] text-slate-400 mt-1 block">
-              {'Total appointments booked'}
+              {'One booking counts as one session, including couple sessions'}
             </span>
           </div>
         </div>
