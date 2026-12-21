@@ -91,8 +91,8 @@ async def record_private_session_payment(
     resolved_payer = explicit_payer or (patient or {}).get("billing_client_id") or (patient or {}).get("primary_guardian_id") or booking.get("client_id")
     if resolved_payer != payer_id:
         raise HTTPException(status_code=403, detail="This session is not linked to the selected private payer")
-    if booking.get("status") == "no_show" and booking.get("cancellation_billing_status") != "billable":
-        raise HTTPException(status_code=400, detail="This no-show is not marked billable")
+    if booking.get("status") == "no_show" and booking.get("cancellation_billing_status") == "non_billable":
+        raise HTTPException(status_code=400, detail="This no-show is explicitly marked non-billable")
     try:
         negotiated_rate = round(float(payload.get("negotiated_rate")), 2)
         if negotiated_rate < 0:
