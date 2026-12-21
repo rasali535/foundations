@@ -163,7 +163,7 @@ class HRReportingService:
         if period == "current_month":
             start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
             next_month = (now.replace(day=28) + timedelta(days=4)).replace(day=1)
-            end = next_month.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
+            end = (next_month - timedelta(microseconds=1)).isoformat()
             return start, end, now.strftime("%B %Y")
         elif period == "previous_month":
             first_this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
