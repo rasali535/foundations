@@ -161,18 +161,18 @@ async def test_billable_hours_round_up_and_keep_couple_rate():
         {"session_type": "couple", "starts_at": "2026-10-03T12:00:00+00:00", "ends_at": "2026-10-03T14:15:00+00:00"},
     ]
     counts = BillingService._billable_hour_counts(bookings)
-    assert counts == {"individual": 2, "couple": 5}
+    assert counts == {"individual": 2, "couple": 7}
     items, subtotal, total, billable_hours = BillingService.calculate_totals(
         counts,
         rates={"individual": Decimal("350.00"), "couple": Decimal("600.00"), "family": Decimal("600.00")},
     )
     item_map = {item.session_type: item for item in items}
-    assert item_map["couple"].quantity == 5
+    assert item_map["couple"].quantity == 7
     assert item_map["couple"].unit_price == 600.0
-    assert item_map["couple"].line_total == 3000.0
+    assert item_map["couple"].line_total == 4200.0
     assert item_map["individual"].line_total == 700.0
-    assert billable_hours == 7
-    assert total == subtotal == Decimal("3700.00")
+    assert billable_hours == 9
+    assert total == subtotal == Decimal("4900.00")
 
 
 @pytest.mark.asyncio
