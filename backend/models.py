@@ -757,9 +757,9 @@ SESSION_RATES: Dict[str, Decimal] = {
 DEFAULT_CURRENCY: str = "BWP"
 
 SESSION_TYPE_DESCRIPTIONS: Dict[str, str] = {
-    "individual": "Individual Counselling",
-    "couple": "Couple Counselling",
-    "family": "Family Counselling"
+    "individual": "Individual Session",
+    "couple": "Couples Session",
+    "family": "Family Session"
 }
 
 class InvoiceItem(BaseModel):
