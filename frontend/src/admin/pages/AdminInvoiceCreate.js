@@ -170,8 +170,13 @@ const AdminInvoiceCreate = () => {
   const filteredPrivateClients = privateClients.filter(c => {
     const term = privateClientSearch.trim().toLowerCase();
     if (!term) return true;
-    return [c.first_name, c.last_name, c.email, c.client_number]
-      .some(value => String(value || '').toLowerCase().includes(term));
+    const normalizedTerm = term.replace(/\\s+/g, ' ');
+    const firstName = String(c.first_name || '').trim();
+    const lastName = String(c.last_name || '').trim();
+    const fullName = `${firstName} ${lastName}`.trim().toLowerCase().replace(/\\s+/g, ' ');
+    const reversedName = `${lastName} ${firstName}`.trim().toLowerCase().replace(/\\s+/g, ' ');
+    return [fullName, reversedName, c.first_name, c.last_name, c.email, c.client_number]
+      .some(value => String(value || '').toLowerCase().replace(/\\s+/g, ' ').includes(normalizedTerm));
   });
 
   const selectedOrgObj = organisations.find(o => o.id === organisationId);
