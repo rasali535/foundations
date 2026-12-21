@@ -209,7 +209,12 @@ async def private_client_statement(
 
     events = []
     for booking in bookings:
-        if booking.get("payer_client_id") and booking["payer_client_id"] != client_id:
+        booking_payer_id = booking.get("payer_client_id")
+        patient_id = booking.get("client_id")
+        # The selected payer may include a patient's own privately attributed
+        # sessions. Do not include sessions assigned to a different third-party
+        # payer unless that payer is the account holder selected for this statement.
+        if booking_payer_id and booking_payer_id not in {client_id, patient_id}:
             continue
         state = booking.get("status", "unknown")
         # A no-show is billable unless an administrator explicitly recorded it as non-billable.
