@@ -262,16 +262,18 @@ const AdminInvoiceCreate = () => {
               value={privateClientSearch}
               onChange={e => setPrivateClientSearch(e.target.value)}
               placeholder="Search CRM payer by name, email or client number"
-              disabled={loadingOrgs}
+              disabled={loadingPrivateClients}
               className="w-full mb-2 px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
             />
             <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingPrivateClients} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
               <option value="">{loadingPrivateClients ? 'Loading CRM payers...' : '-- Select CRM payer --'}</option>
               {filteredPrivateClients.length === 0 && (
                 <option value="" disabled>
-                  {privateClients.length === 0
-                    ? 'No eligible CRM payers found'
-                    : 'No CRM payers match this search'}
+                  {privateClientsError
+                    ? 'CRM payer loading failed'
+                    : privateClients.length === 0
+                      ? 'No eligible CRM payers found'
+                      : 'No CRM payers match this search'}
                 </option>
               )}
               {filteredPrivateClients.map(c => <option key={c.id} value={c.id}>
