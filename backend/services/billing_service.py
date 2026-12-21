@@ -166,15 +166,22 @@ class BillingService:
             selected_patient_ids = {payer_client_id} | {p.get("id") for p in linked_patients if p.get("id")}
         else:
             selected_patient_ids = set(included_client_ids) | {payer_client_id}
-        bookings = await db.bookings.find({
-            "status": {"$in": ["completed", "late_cancelled_billable", "no_show"]},
-            "$and": [
-                {"$or": [{"payer_type": "private_client"}, {"payer_type": None}, {"payer_type": {"$exists": False}}]},
-                {"$or": [{"organisation_id": None}, {"organisation_id": {"$exists": False}}]},
-            ],
-        }, {"_id": 0}).to_list(50000)
+        # Fetch by billable status, then apply payer/organisation rules in Python.
+        # MongoDB's equality-to-None branch does not include empty-string legacy
+        # organisation_id values, which silently dropped otherwise-private bookings.
+        bookings = await db.bookings.find(
+            {"status": {"$in": ["completed", "late_cancelled_billable", "no_show"]}},
+            {"_id": 0}
+        ).to_list(50000)
         eligible = []
         for booking in bookings:
+            payer_type = booking.get("payer_type")
+            if payer_type not in (None, "", "private_client"):
+                continue
+            # Any non-empty organisation attribution is authoritative, even if
+            # payer_type was incorrectly left as private_client.
+            if booking.get("organisation_id") not in (None, ""):
+                continue
             day = str(booking.get("starts_at") or "")[:10]
             if not day or day < start_date or day > end_date or booking.get("id") in linked_ids:
                 continue
