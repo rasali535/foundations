@@ -17,6 +17,7 @@ const AdminInvoiceCreate = () => {
   const navigate = useNavigate();
   const [organisations, setOrganisations] = useState([]);
   const [privateClients, setPrivateClients] = useState([]);
+  const [privateClientSearch, setPrivateClientSearch] = useState('');
   const [payerType, setPayerType] = useState('organisation');
   const [clientId, setClientId] = useState('');
   const [loadingOrgs, setLoadingOrgs] = useState(true);
@@ -47,9 +48,26 @@ const AdminInvoiceCreate = () => {
       try {
         const res = await api.get('/admin-ops/organisations');
         setOrganisations(res.data);
-        const clientsRes = await api.get('/clients', { params: { page: 1, limit: 100 } });
-        const clients = clientsRes.data?.clients || [];
-        setPrivateClients(clients.filter(c => !c.organisation_id && (!c.billing_client_id || c.billing_client_id === c.id)));
+        // The CRM endpoint is paginated (maximum 100 per page). Load every page so
+        // billing contacts later in the directory are not silently missing.
+        const firstPage = await api.get('/clients', { params: { page: 1, limit: 100 } });
+        const pageData = firstPage.data || {};
+        const clients = [...(pageData.clients || [])];
+        const totalPages = Math.max(1, Number(pageData.total_pages || 1));
+        if (totalPages > 1) {
+          const remainingPages = await Promise.all(
+            Array.from({ length: totalPages - 1 }, (_, index) =>
+              api.get('/clients', { params: { page: index + 2, limit: 100 } })
+            )
+          );
+          remainingPages.forEach(response => clients.push(...(response.data?.clients || [])));
+        }
+        // A payer must be an adult, non-corporate CRM record. Dependent profiles
+        // are not payer choices; their bookings are rolled up under this payer.
+        setPrivateClients(clients.filter(c =>
+          !c.organisation_id && !c.is_minor &&
+          (!c.billing_client_id || c.billing_client_id === c.id)
+        ));
       } catch (err) {
         console.error('Failed to load organisations:', err);
       } finally {
@@ -191,11 +209,28 @@ const AdminInvoiceCreate = () => {
           </div>
           <div className={payerType === 'private_client' ? 'sm:col-span-2' : 'hidden'}>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">Private Billing Contact *</label>
+            <input
+              type="search"
+              value={privateClientSearch}
+              onChange={e => setPrivateClientSearch(e.target.value)}
+              placeholder="Search CRM payer by name, email or client number"
+              disabled={loadingOrgs}
+              className="w-full mb-2 px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+            />
             <select value={clientId} onChange={e => { setClientId(e.target.value); setPreviewData(null); }} disabled={loadingOrgs} className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
-              <option value="">-- Select CRM payer --</option>
-              {privateClients.map(c => <option key={c.id} value={c.id}>{c.first_name} {c.last_name} ({c.client_number})</option>)}
+              <option value="">{loadingOrgs ? 'Loading CRM payers...' : '-- Select CRM payer --'}</option>
+              {privateClients
+                .filter(c => {
+                  const term = privateClientSearch.trim().toLowerCase();
+                  if (!term) return true;
+                  return [c.first_name, c.last_name, c.email, c.client_number]
+                    .some(value => String(value || '').toLowerCase().includes(term));
+                })
+                .map(c => <option key={c.id} value={c.id}>
+                  {c.first_name} {c.last_name}{c.client_number ? ` (${c.client_number})` : ''}
+                </option>)}
             </select>
-            <p className="text-xs text-slate-500 mt-1">Child sessions are billed to the registered parent or guardian payer.</p>
+            <p className="text-xs text-slate-500 mt-1">One invoice includes eligible sessions for this payer and all linked adult/child CRM patient profiles. The invoice is addressed to the selected payer.</p>
           </div>
 
           <div>
