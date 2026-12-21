@@ -344,15 +344,15 @@ const AdminInvoiceCreate = () => {
             {clientId && <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-3">
               <div>
                 <p className="text-sm font-semibold text-slate-900">Step 2 — Add clients to the invoice or statement</p>
-                <p className="text-xs text-slate-500 mt-1">Select the client profiles whose private sessions should be included under this payer.</p>
+                <p className="text-xs text-slate-500 mt-1">Select any private CRM client whose sessions should be billed to this payer.</p>
               </div>
               <div className="space-y-2">
                 <label htmlFor="private-client-to-add" className="block text-xs font-semibold text-slate-700">Other clients to include</label>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <select id="private-client-to-add" value={includedClientSearch} onChange={e => setIncludedClientSearch(e.target.value)} className="flex-1 min-w-0 px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white">
-                    <option value="">-- Select another client --</option>
+                    <option value="">-- Select a private client --</option>
                     {privateClients
-                      .filter(c => c.id !== clientId && (c.billing_client_id === clientId || c.primary_guardian_id === clientId) && !includedClientIds.includes(c.id))
+                      .filter(c => c.id !== clientId && !includedClientIds.includes(c.id))
                       .sort((a, b) => `${a.first_name || ''} ${a.last_name || ''}`.localeCompare(`${b.first_name || ''} ${b.last_name || ''}`))
                       .map(c => <option key={c.id} value={c.id}>{`${c.first_name || ''} ${c.last_name || ''}`.trim()}{c.client_number ? ` (${c.client_number})` : ''}{c.is_minor ? ' · Child' : ''}</option>)}
                   </select>
