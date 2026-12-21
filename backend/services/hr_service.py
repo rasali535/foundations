@@ -214,7 +214,7 @@ class HRReportingService:
 
         # Session type distribution
         individual_count = sum(1 for b in bookings if b.get("session_type") == "individual")
-        couple_count = sum(1 for b in bookings if b.get("session_type") == "couple")
+        couple_count = sum(1 for b in bookings if b.get("session_type") in ("couple", "couples"))
         family_count = sum(1 for b in bookings if b.get("session_type") == "family")
 
         # Session mode distribution
