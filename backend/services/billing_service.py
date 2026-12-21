@@ -158,7 +158,14 @@ class BillingService:
                 {"invoice_id": {"$in": active_ids}}, {"booking_id": 1, "_id": 0}
             ).to_list(50000)
             linked_ids = {x.get("booking_id") for x in links if x.get("booking_id")}
-        selected_patient_ids = set(included_client_ids or []) | {payer_client_id}
+        if included_client_ids is None:
+            linked_patients = await db.crm_clients.find(
+                {"$or": [{"billing_client_id": payer_client_id}, {"primary_guardian_id": payer_client_id}]},
+                {"_id": 0, "id": 1}
+            ).to_list(10000)
+            selected_patient_ids = {payer_client_id} | {p.get("id") for p in linked_patients if p.get("id")}
+        else:
+            selected_patient_ids = set(included_client_ids) | {payer_client_id}
         bookings = await db.bookings.find({
             "status": {"$in": ["completed", "late_cancelled_billable", "no_show"]},
             "$and": [
@@ -192,7 +199,12 @@ class BillingService:
             )
             is_billable = booking.get("status") in {"completed", "late_cancelled_billable"} or (booking.get("status") == "no_show" and booking.get("cancellation_billing_status") == "billable")
             explicit_other_payer = booking.get("payer_client_id") and booking.get("payer_client_id") != payer_client_id
-            if booking.get("client_id") in selected_patient_ids and is_billable and not explicit_other_payer:
+            if (
+                booking.get("client_id") in selected_patient_ids
+                and resolved == payer_client_id
+                and is_billable
+                and not explicit_other_payer
+            ):
                 eligible.append(booking)
         return eligible
 
