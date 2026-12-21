@@ -592,8 +592,13 @@ async def test_private_invoice_consolidates_sessions_and_bills_guardian_not_chil
     preview = await BillingService.preview_private_invoice(db, "guardian-payer", "2026-09-01", "2026-09-30")
     assert preview.total_sessions == 3
     assert preview.organisation_name == "Morgan Guardian"
-    invoice, items = await BillingService.create_private_draft_invoice(db, "guardian-payer", "2026-09-01", "2026-09-30")
+    invoice, items = await BillingService.create_private_draft_invoice(
+        db, "guardian-payer", "2026-09-01", "2026-09-30", custom_rates={"individual": 275.50}
+    )
     assert invoice.client_id == "guardian-payer"
+    assert items[0].unit_price == 275.50
+    assert items[0].line_total == 826.50
+    assert invoice.total == 826.50
     assert invoice.organisation_id is None
     assert invoice.bill_to_details["name"] == "Morgan Guardian"
     assert invoice.total_sessions == 3 and len(items) == 1
