@@ -451,9 +451,9 @@ const AdminInvoiceCreate = () => {
             <button type="button" onClick={() => window.print()} className="px-3 py-2 border rounded-lg text-sm">Print / Save PDF</button>
           </div>
           <p className="text-xs text-slate-500">Selected clients: {statementData.selected_clients.join(', ')}</p>
-          <div className="grid grid-cols-3 gap-3 text-sm">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Invoiced</span><p className="font-semibold">{statementData.totals.invoiced.toFixed(2)}</p></div>
-            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Payments received</span><p className="font-semibold">{statementData.totals.payments.toFixed(2)}</p></div>
+            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Payments received</span><p className="font-semibold">{statementData.totals.payments.toFixed(2)}</p></div>\n            <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Outstanding balance</span><p className="font-semibold">{statementData.totals.outstanding.toFixed(2)}</p></div>
             <div className="p-3 bg-slate-50 rounded"><span className="text-slate-500">Billable no-shows</span><p className="font-semibold">{statementData.totals.billable_no_shows}</p></div>
           </div>
           <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="py-2">Date</th><th>Description</th><th>Client</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>
