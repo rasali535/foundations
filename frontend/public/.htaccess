@@ -1,9 +1,32 @@
+Options -Indexes -MultiViews
+DirectoryIndex index.html
+ErrorDocument 404 /404.html
+AddType text/markdown .md
+AddType application/json .json
+AddCharset utf-8 .md .txt .json
+<IfModule mod_headers.c>
+  Header append Vary Accept
+  Header add Link "</llms.txt>; rel=\"describedby\"; type=\"text/plain\", </sitemap.xml>; rel=\"sitemap\""
+  <FilesMatch "^server-card\.json$">
+    Header set Access-Control-Allow-Origin "*"
+  </FilesMatch>
+  <FilesMatch "\.md$">
+    Header set X-Robots-Tag "noindex"
+  </FilesMatch>
+</IfModule>
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
-  RewriteRule ^index\.html$ - [L]
-  RewriteCond %{REQUEST_FILENAME} !-f
-  RewriteCond %{REQUEST_FILENAME} !-d
-  RewriteCond %{REQUEST_FILENAME} !-l
-  RewriteRule . /index.html [L]
+  RewriteCond %{HTTP_ACCEPT} text/markdown
+  RewriteRule ^$ _md/index.md [L]
+  RewriteCond %{HTTP_ACCEPT} text/markdown
+  RewriteCond %{DOCUMENT_ROOT}/_md/$1.md -f
+  RewriteRule ^(.+?)/?$ _md/$1.md [L]
+  RewriteCond %{DOCUMENT_ROOT}/_pages/$1.html -f
+  RewriteRule ^(.+?)/?$ _pages/$1.html [L]
+  RewriteRule ^(admin|hr|intake)(/.*)?$ app.html [L]
+  RewriteCond %{REQUEST_FILENAME} -f
+  RewriteRule ^ - [L]
+  RewriteRule ^$ - [L]
+  RewriteRule ^ - [R=404,L]
 </IfModule>
