@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 export default function Counter({ to, target, suffix = "", duration = 1600 }) {
   const finalVal = to !== undefined ? to : (target !== undefined ? target : 100);
-  const [val, setVal] = useState(0);
+  const [val, setVal] = useState(typeof window === "undefined" ? finalVal : 0); // real figure in static HTML
   const ref = useRef(null);
   const started = useRef(false);
 
