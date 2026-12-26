@@ -10,7 +10,7 @@ export default function Services() {
     <>
       <section className="section pt-16">
         <div className="container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Services"
             title="Four practices. One operating system for workplace wellbeing."
             description="Each service is delivered as a standalone engagement or stitched together into a single, measurable programme that runs across your business."

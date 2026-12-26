@@ -13,6 +13,7 @@ const initialBot = {
 };
 
 function getSessionId() {
+  if (typeof localStorage === "undefined") return ""; // pre-render
   let id = localStorage.getItem("fca_chat_session");
   if (!id) {
     id = "s_" + Math.random().toString(36).slice(2) + Date.now().toString(36);

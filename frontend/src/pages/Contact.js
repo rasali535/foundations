@@ -45,7 +45,7 @@ export default function Contact() {
     <>
       <section className="section pt-16">
         <div className="container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Contact"
             title="Tell us what's happening at work. We'll listen."
             description="Use the form, the chatbot, email or phone — whichever feels right. We respond within one business day."

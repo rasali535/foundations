@@ -26,7 +26,7 @@ export default function Learning() {
     <>
       <section className="section pt-16">
         <div className="container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Learning · Personal development"
             title="Online courses for the work-self that wants to keep growing."
             description="Self-paced, evidence-led, and CPD-friendly. Enrol on our Kajabi learning hub — start, pause and return whenever life lets you. New courses added each quarter."

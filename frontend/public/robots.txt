@@ -1,0 +1,8 @@
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=no
+Allow: /
+Disallow: /admin
+Disallow: /hr
+Disallow: /intake
+
+Sitemap: https://www.academyfoundations.com/sitemap.xml

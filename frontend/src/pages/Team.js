@@ -8,7 +8,7 @@ export default function Team() {
     <>
       <section className="section pt-16">
         <div className="container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Team"
             title="Senior practitioners. Africa-rooted. Globally trained."
             description="A small, accountable team — every engagement is led by someone you'll meet in the first scoping call."

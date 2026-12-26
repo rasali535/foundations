@@ -14,7 +14,7 @@ export default function Resources() {
 
       <section className="section bg-[#FAFAFA] pt-16 pb-20 border-b border-slate-200/60">
         <div className="container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Evidence-Led Toolkits"
             title="Practical resources to regulate stress and build steady momentum."
             description="Download our free self-reflection workbooks, executive audit checklists, and manager guides."

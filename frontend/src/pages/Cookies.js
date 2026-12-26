@@ -7,7 +7,7 @@ export default function Cookies() {
     <>
       <SEO title="Cookie Notice" path="/cookies" />
       <div className="section container-x max-w-4xl py-16 space-y-8 text-sm text-[#475569] leading-relaxed">
-        <SectionHeading
+        <SectionHeading as="h1"
           eyebrow="Privacy"
           title="Cookie Notice"
           description="How Foundations Counselling Academy uses cookies and local storage."

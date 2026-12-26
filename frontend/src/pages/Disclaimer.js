@@ -7,7 +7,7 @@ export default function Disclaimer() {
     <>
       <SEO title="Clinical & Safety Disclaimer" path="/disclaimer" />
       <div className="section container-x max-w-4xl py-16 space-y-8 text-sm text-[#475569] leading-relaxed">
-        <SectionHeading
+        <SectionHeading as="h1"
           eyebrow="Clinical Governance"
           title="Clinical & Safety Disclaimer"
           description="Important information regarding the scope and boundaries of FCA services."

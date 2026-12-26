@@ -965,6 +965,9 @@ api_router.include_router(meta_messenger_router)
 
 app.include_router(api_router)
 
+from routers.mcp_router import router as mcp_router
+app.include_router(mcp_router)
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))

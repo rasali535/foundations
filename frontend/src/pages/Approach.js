@@ -13,7 +13,7 @@ export default function Approach() {
           style={{ backgroundImage: `url(${FRAMEWORK_IMG})` }}
         />
         <div className="relative container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Our approach"
             title="The Four Pillars Framework — how change actually sticks."
             description="Most wellbeing programmes fail not because the intent is wrong but because the operating model is missing. The Four Pillars give you that operating model."
