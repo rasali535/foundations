@@ -6,6 +6,7 @@ export default function SectionHeading({
   description,
   align = "left",
   testid,
+  as: Heading = "h2",
 }) {
   return (
     <div
@@ -18,9 +19,9 @@ export default function SectionHeading({
         </Reveal>
       )}
       <Reveal delay={0.05}>
-        <h2 className="text-3xl sm:text-4xl lg:text-5xl tracking-tight leading-[1.05] font-semibold text-[#0F172A]">
+        <Heading className="text-3xl sm:text-4xl lg:text-5xl tracking-tight leading-[1.05] font-semibold text-[#0F172A]">
           {title}
-        </h2>
+        </Heading>
       </Reveal>
       {description && (
         <Reveal delay={0.1}>
