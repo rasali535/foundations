@@ -7,7 +7,7 @@ export default function Refunds() {
     <>
       <SEO title="Refund & Cancellation Policy" path="/refunds" />
       <div className="section container-x max-w-4xl py-16 space-y-8 text-sm text-[#475569] leading-relaxed">
-        <SectionHeading
+        <SectionHeading as="h1"
           eyebrow="Billing"
           title="Refund & Cancellation Policy"
           description="Guidelines regarding cancellations, session rescheduling, and online programme enrollments."
