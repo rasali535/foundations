@@ -17,7 +17,7 @@ export default function Industries() {
     <>
       <section className="section pt-16">
         <div className="container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Industries"
             title="Built for environments where stakes — and stigma — are highest."
             description="Our work is shaped by the realities of regulated, frontline and high-pressure sectors. Below are the contexts we know best."
