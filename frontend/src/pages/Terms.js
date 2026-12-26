@@ -7,7 +7,7 @@ export default function Terms() {
     <>
       <SEO title="Terms of Service" path="/terms" />
       <div className="section container-x max-w-4xl py-16 space-y-8 text-sm text-[#475569] leading-relaxed">
-        <SectionHeading
+        <SectionHeading as="h1"
           eyebrow="Legal"
           title="Terms of Service"
           description="Standard terms governing website usage, consultation bookings, and online masterclasses."
