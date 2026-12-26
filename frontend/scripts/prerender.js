@@ -37,8 +37,10 @@ for (const [route, [title, description]] of Object.entries(PAGES)) {
   write(md.slice(1), td.turndown(main).replace(/\)\[/g, ") [") + "\n\n---\nContact: " + SITE.email + " · " + SITE.phone + " · " + SITE.address + "\n");
 }
 write("404.html", page('<title>Page not found | ' + SITE.name + '</title><meta name="robots" content="noindex">', render("/this-page-does-not-exist")));
+// lastmod reflects the UTC date this production sitemap is generated.
+const sitemapLastmod = new Date().toISOString().slice(0, 10);
 write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-  Object.keys(PAGES).map(r => "  <url><loc>" + SITE.canonicalUrl + r + "</loc></url>").join("\n") + "\n</urlset>\n");
+  Object.keys(PAGES).map(r => "  <url><loc>" + SITE.canonicalUrl + r + "</loc><lastmod>" + sitemapLastmod + "</lastmod></url>").join("\n") + "\n</urlset>\n");
 const link = r => "- [" + PAGES[r][0] + "](" + SITE.canonicalUrl + r + "): " + PAGES[r][1];
 const keys = Object.keys(PAGES);
 const section = (h, test) => "## " + h + "\n\n" + keys.filter(test).map(link).join("\n") + "\n";

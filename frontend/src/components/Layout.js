@@ -5,6 +5,7 @@ import Navbar from "./Navbar";
 import Footer from "./Footer";
 import Chatbot from "./Chatbot";
 import SEO from "./SEO";
+import AgentTools from "./AgentTools";
 
 export default function Layout() {
   const location = useLocation();
@@ -16,6 +17,7 @@ export default function Layout() {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA]">
       <SEO />
+      <AgentTools />
       <Navbar />
       <main className="flex-1 pt-20" data-testid="main-content">
         <AnimatePresence mode="wait">
