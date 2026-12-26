@@ -1,0 +1,19 @@
+{
+  "version": "1.0.0",
+  "name": "foundations-counselling-academy",
+  "protocolVersion": "2025-06-18",
+  "serverInfo": {
+    "name": "foundations-counselling-academy",
+    "title": "Foundations Counselling Academy",
+    "version": "1.0.0"
+  },
+  "description": "Read-only public information: services and contact details.",
+  "endpoint": "https://api.academyfoundations.com/mcp",
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "https://api.academyfoundations.com/mcp"
+  },
+  "capabilities": {
+    "tools": {}
+  }
+}
