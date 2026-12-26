@@ -40,7 +40,7 @@ export default function Impact() {
           style={{ backgroundImage: `url(${IMPACT_IMG})` }}
         />
         <div className="relative container-x">
-          <SectionHeading
+          <SectionHeading as="h1"
             eyebrow="Impact · Capability statement"
             title="Outcomes you can take to the board."
             description="We exist to make wellbeing reportable. Here's what the work looks like in numbers, in scope and in the categories of capability we deliver."
