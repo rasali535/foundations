@@ -1,7 +1,7 @@
 import { SITE, SERVICES, COURSES } from "./site";
 
 const B = SITE.canonicalUrl;
-export const SAME_AS = [];
+export const SAME_AS = [\n  "https://www.linkedin.com/company/foundations-counselling-academy/",\n];
 
 export const PAGES = {
   "/": ["Counselling, Workplace Wellness & Training in Gaborone", "Counselling, workplace wellness (EAP), corporate training and online programmes from Gaborone, Botswana."],
